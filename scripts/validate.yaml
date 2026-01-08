@@ -1,0 +1,160 @@
+name: Validate Infrastructure Code
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'cloudformation/**'
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+env:
+  AWS_REGION: ${{ secrets.AWS_REGION || 'us-east-1' }}
+
+jobs:
+  lint-cloudformation:
+    name: Lint CloudFormation Templates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Install cfn-lint
+        run: pip install cfn-lint
+
+      - name: Validate CloudFormation syntax
+        run: |
+          echo "🔍 Validating CloudFormation templates..."
+          find cloudformation -name '*.yaml' -o -name '*.yml' | while read template; do
+            echo "Validating: $template"
+            cfn-lint "$template" --ignore-checks W
+          done
+          echo "✅ All templates passed cfn-lint validation"
+
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+
+      - name: Install cfn-nag
+        run: gem install cfn-nag
+
+      - name: Run security scan
+        run: |
+          echo "🔒 Running security scan on CloudFormation templates..."
+          cfn_nag_scan --input-path cloudformation/ --output-format txt || true
+          echo "✅ Security scan completed"
+
+  checkov-scan:
+    name: Checkov Policy Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: cloudformation/
+          framework: cloudformation
+          soft_fail: true
+          output_format: cli
+
+  yaml-lint:
+    name: Lint YAML Files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: YAML Lint
+        uses: ibiqlik/action-yamllint@v3
+        with:
+          file_or_dir: .
+          config_data: |
+            extends: default
+            rules:
+              line-length:
+                max: 120
+              comments:
+                min-spaces-from-content: 1
+
+  cost-estimate:
+    name: Estimate Infrastructure Cost
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Estimate costs
+        run: |
+          echo "💰 Estimating infrastructure costs..."
+          echo ""
+          echo "| Environment | Monthly Cost (Estimated) |"
+          echo "|-------------|--------------------------|"
+          echo "| Dev | ~$50-60 |"
+          echo "| Staging | ~$75-90 |"
+          echo "| Production | ~$150-200 |"
+          echo ""
+          echo "ℹ️  Actual costs may vary based on usage patterns"
+
+  validate-summary:
+    name: Validation Summary
+    needs: [lint-cloudformation, security-scan, checkov-scan, yaml-lint, cost-estimate]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Generate summary
+        run: |
+          echo "# ✅ Validation Summary"
+          echo ""
+          echo "| Check | Status |"
+          echo "|-------|--------|"
+          echo "| CloudFormation Lint | ${{ needs.lint-cloudformation.result == 'success' && '✅ Passed' || '❌ Failed' }} |"
+          echo "| Security Scan | ${{ needs.security-scan.result == 'success' && '✅ Passed' || '⚠️ Review Required' }} |"
+          echo "| Checkov Scan | ${{ needs.checkov-scan.result == 'success' && '✅ Passed' || '⚠️ Review Required' }} |"
+          echo "| YAML Lint | ${{ needs.yaml-lint.result == 'success' && '✅ Passed' || '❌ Failed' }} |"
+          echo "| Cost Estimate | ${{ needs.cost-estimate.result == 'success' && '✅ Complete' || '⏭️ Skipped' }} |"
+          echo ""
+          
+          if [ "${{ needs.lint-cloudformation.result }}" == "failure" ] || \
+             [ "${{ needs.yaml-lint.result }}" == "failure" ]; then
+            echo "❌ Validation failed - please fix errors before merging"
+            exit 1
+          else
+            echo "✅ All critical validations passed"
+          fi
+
+  pr-comment:
+    name: Comment on PR
+    needs: [validate-summary]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' && always()
+    steps:
+      - name: Comment validation results
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const status = '${{ needs.validate-summary.result }}';
+            const body = status === 'success' 
+              ? '✅ **Validation Passed**\n\nAll infrastructure code validations have passed successfully. Ready for review!'
+              : '❌ **Validation Failed**\n\nSome validations failed. Please check the workflow logs and fix the issues.';
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body
+            });

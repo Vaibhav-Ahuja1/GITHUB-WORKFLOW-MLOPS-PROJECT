@@ -1,0 +1,227 @@
+name: Phase 1 - Foundation Infrastructure
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+
+env:
+  AWS_REGION: ${{ secrets.AWS_REGION || 'us-east-1' }}
+  PROJECT_NAME: mlops
+
+jobs:
+  deploy-shared-network:
+    name: Deploy Shared Network
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: github-actions-foundation
+
+      - name: Deploy shared network stack
+        run: |
+          echo "🌐 Deploying shared network infrastructure..."
+          
+          aws cloudformation deploy \
+            --template-file cloudformation/01-foundation/shared-network.yaml \
+            --stack-name ${PROJECT_NAME}-shared-network \
+            --parameter-overrides \
+              ProjectName=${PROJECT_NAME} \
+            --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset \
+            --region ${{ env.AWS_REGION }}
+          
+          echo "✅ [SUCCESS] Shared network deployed"
+
+  deploy-environment-vpc:
+    name: Deploy Environment VPC
+    needs: deploy-shared-network
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Determine VPC CIDR
+        id: cidr
+        run: |
+          ENV="${{ inputs.environment }}"
+          if [ "$ENV" == "dev" ]; then
+            echo "cidr=10.0.0.0/16" >> $GITHUB_OUTPUT
+          elif [ "$ENV" == "staging" ]; then
+            echo "cidr=10.1.0.0/16" >> $GITHUB_OUTPUT
+          elif [ "$ENV" == "prod" ]; then
+            echo "cidr=10.2.0.0/16" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Deploy environment VPC
+        run: |
+          echo "🌐 Deploying VPC for ${{ inputs.environment }}..."
+          
+          aws cloudformation deploy \
+            --template-file cloudformation/01-foundation/environment-vpc.yaml \
+            --stack-name ${PROJECT_NAME}-vpc-${{ inputs.environment }} \
+            --parameter-overrides \
+              EnvironmentName=${{ inputs.environment }} \
+              VpcCIDR=${{ steps.cidr.outputs.cidr }} \
+              ProjectName=${PROJECT_NAME} \
+            --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset \
+            --region ${{ env.AWS_REGION }}
+          
+          echo "✅ [SUCCESS] VPC deployed for ${{ inputs.environment }}"
+
+  accept-vpc-peering:
+    name: Accept VPC Peering
+    needs: deploy-environment-vpc
+    runs-on: self-hosted
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Accept VPC peering connection
+        run: |
+          echo "🔗 Accepting VPC peering for ${{ inputs.environment }}..."
+          
+          PEERING_ID=$(aws ec2 describe-vpc-peering-connections \
+            --filters "Name=tag:Name,Values=${PROJECT_NAME}-${{ inputs.environment }}-to-shared" \
+            --query 'VpcPeeringConnections[0].VpcPeeringConnectionId' \
+            --output text)
+          
+          if [ "$PEERING_ID" != "None" ] && [ -n "$PEERING_ID" ]; then
+            aws ec2 accept-vpc-peering-connection \
+              --vpc-peering-connection-id $PEERING_ID || true
+            echo "✅ [SUCCESS] VPC peering accepted"
+          else
+            echo "⚠️  No peering connection found"
+          fi
+
+  deploy-s3-buckets:
+    name: Deploy S3 Buckets
+    needs: deploy-shared-network
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy S3 buckets
+        run: |
+          echo "🪣 Deploying S3 buckets..."
+          
+          aws cloudformation deploy \
+            --template-file cloudformation/01-foundation/s3-buckets-single-account.yaml \
+            --stack-name ${PROJECT_NAME}-s3-buckets \
+            --parameter-overrides \
+              ProjectName=${PROJECT_NAME} \
+            --no-fail-on-empty-changeset \
+            --region ${{ env.AWS_REGION }}
+          
+          echo "✅ [SUCCESS] S3 buckets deployed"
+
+  deploy-github-runner:
+    name: Deploy GitHub Runner
+    needs: [deploy-environment-vpc, deploy-s3-buckets]
+    runs-on: ubuntu-latest
+    if: inputs.environment == 'dev'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Check if runner already exists
+        id: check-runner
+        run: |
+          if aws cloudformation describe-stacks \
+            --stack-name ${PROJECT_NAME}-github-runner \
+            --region ${{ env.AWS_REGION }} &>/dev/null; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+            echo "⚠️  GitHub runner stack already exists, skipping"
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Deploy GitHub runner
+        if: steps.check-runner.outputs.exists == 'false'
+        run: |
+          echo "🤖 Deploying GitHub self-hosted runner..."
+          
+          aws cloudformation deploy \
+            --template-file cloudformation/01-foundation/github-runner-single.yaml \
+            --stack-name ${PROJECT_NAME}-github-runner \
+            --parameter-overrides \
+              ProjectName=${PROJECT_NAME} \
+              GitHubOrg=${{ secrets.GITHUB_ORG }} \
+              GitHubRepo=${{ secrets.GITHUB_REPO }} \
+              GitHubTokenSecretArn=${{ secrets.GITHUB_TOKEN_SECRET_ARN }} \
+              InstanceType=t3.medium \
+              UseSpotInstances=true \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --region ${{ env.AWS_REGION }}
+          
+          echo "✅ [SUCCESS] GitHub runner deployed"
+
+  foundation-summary:
+    name: Foundation Summary
+    needs: [deploy-shared-network, deploy-environment-vpc, accept-vpc-peering, deploy-s3-buckets, deploy-github-runner]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Print summary
+        run: |
+          echo "# 🏗️ Foundation Phase Summary - ${{ inputs.environment }}"
+          echo ""
+          echo "| Component | Status |"
+          echo "|-----------|--------|"
+          echo "| Shared Network | ${{ needs.deploy-shared-network.result == 'success' && '✅ Success' || '❌ Failed' }} |"
+          echo "| Environment VPC | ${{ needs.deploy-environment-vpc.result == 'success' && '✅ Success' || '❌ Failed' }} |"
+          echo "| VPC Peering | ${{ needs.accept-vpc-peering.result == 'success' && '✅ Success' || '❌ Failed' }} |"
+          echo "| S3 Buckets | ${{ needs.deploy-s3-buckets.result == 'success' && '✅ Success' || '❌ Failed' }} |"
+          
+          if [ "${{ inputs.environment }}" == "dev" ]; then
+            echo "| GitHub Runner | ${{ needs.deploy-github-runner.result == 'success' && '✅ Success' || needs.deploy-github-runner.result == 'skipped' && '⏭️ Skipped' || '❌ Failed' }} |"
+          fi
+          
+          echo ""
+          
+          if [ "${{ needs.deploy-shared-network.result }}" == "failure" ] || \
+             [ "${{ needs.deploy-environment-vpc.result }}" == "failure" ] || \
+             [ "${{ needs.deploy-s3-buckets.result }}" == "failure" ]; then
+            echo "❌ Foundation phase failed for ${{ inputs.environment }}"
+            exit 1
+          else
+            echo "✅ Foundation phase completed successfully for ${{ inputs.environment }}"
+          fi

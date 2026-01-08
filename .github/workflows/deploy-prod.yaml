@@ -1,0 +1,251 @@
+name: Deploy to Production Environment
+
+on:
+  workflow_call:
+    inputs:
+      triggered_by:
+        description: 'Workflow that triggered this deployment'
+        required: false
+        type: string
+        default: 'manual'
+  workflow_dispatch:
+    inputs:
+      deploy_phases:
+        description: 'Phases to deploy'
+        required: false
+        type: choice
+        options:
+          - all
+          - foundation-only
+          - sagemaker-only
+          - mlops-only
+        default: 'all'
+
+env:
+  ENVIRONMENT: prod
+  AWS_REGION: ${{ secrets.AWS_REGION || 'us-east-1' }}
+  PROJECT_NAME: mlops
+
+jobs:
+  prepare:
+    name: Prepare Production Deployment
+    runs-on: ubuntu-latest
+    outputs:
+      deploy_foundation: ${{ steps.phases.outputs.deploy_foundation }}
+      deploy_cicd: ${{ steps.phases.outputs.deploy_cicd }}
+      deploy_sagemaker: ${{ steps.phases.outputs.deploy_sagemaker }}
+      deploy_mlops: ${{ steps.phases.outputs.deploy_mlops }}
+    steps:
+      - name: Determine phases to deploy
+        id: phases
+        run: |
+          PHASE_SELECTION="${{ github.event.inputs.deploy_phases || 'all' }}"
+          
+          if [ "$PHASE_SELECTION" == "all" ]; then
+            echo "deploy_foundation=true" >> $GITHUB_OUTPUT
+            echo "deploy_cicd=true" >> $GITHUB_OUTPUT
+            echo "deploy_sagemaker=true" >> $GITHUB_OUTPUT
+            echo "deploy_mlops=true" >> $GITHUB_OUTPUT
+            echo "📦 Deploying all phases to production"
+          elif [ "$PHASE_SELECTION" == "foundation-only" ]; then
+            echo "deploy_foundation=true" >> $GITHUB_OUTPUT
+            echo "deploy_cicd=false" >> $GITHUB_OUTPUT
+            echo "deploy_sagemaker=false" >> $GITHUB_OUTPUT
+            echo "deploy_mlops=false" >> $GITHUB_OUTPUT
+            echo "📦 Deploying foundation only to production"
+          elif [ "$PHASE_SELECTION" == "sagemaker-only" ]; then
+            echo "deploy_foundation=false" >> $GITHUB_OUTPUT
+            echo "deploy_cicd=false" >> $GITHUB_OUTPUT
+            echo "deploy_sagemaker=true" >> $GITHUB_OUTPUT
+            echo "deploy_mlops=false" >> $GITHUB_OUTPUT
+            echo "📦 Deploying SageMaker only to production"
+          elif [ "$PHASE_SELECTION" == "mlops-only" ]; then
+            echo "deploy_foundation=false" >> $GITHUB_OUTPUT
+            echo "deploy_cicd=false" >> $GITHUB_OUTPUT
+            echo "deploy_sagemaker=false" >> $GITHUB_OUTPUT
+            echo "deploy_mlops=true" >> $GITHUB_OUTPUT
+            echo "📦 Deploying MLOps only to production"
+          fi
+
+      - name: Print deployment info
+        run: |
+          echo "🎯 **Production Environment Deployment**"
+          echo "Triggered by: ${{ inputs.triggered_by }}"
+          echo "Environment: ${{ env.ENVIRONMENT }}"
+          echo "⚠️  Production deployment - proceed with caution"
+
+  # Phase 1: Foundation
+  deploy-foundation:
+    name: Phase 1 - Foundation
+    needs: prepare
+    if: needs.prepare.outputs.deploy_foundation == 'true'
+    uses: ./.github/workflows/phases/01-foundation.yml
+    secrets: inherit
+    with:
+      environment: prod
+
+  foundation-status:
+    name: Foundation Status
+    needs: deploy-foundation
+    runs-on: ubuntu-latest
+    if: always() && needs.prepare.outputs.deploy_foundation == 'true'
+    steps:
+      - name: Check status
+        run: |
+          if [ "${{ needs.deploy-foundation.result }}" == "success" ]; then
+            echo "✅ [SUCCESS] Foundation phase completed for production"
+          else
+            echo "❌ [FAILED] Foundation phase failed for production"
+            echo "🚨 Critical: Production foundation deployment failed!"
+            exit 1
+          fi
+
+  # Phase 2: CI/CD
+  deploy-cicd:
+    name: Phase 2 - CI/CD Pipeline
+    needs: [prepare, deploy-foundation]
+    if: |
+      always() &&
+      needs.prepare.outputs.deploy_cicd == 'true' &&
+      (needs.deploy-foundation.result == 'success' || needs.deploy-foundation.result == 'skipped')
+    uses: ./.github/workflows/phases/02-cicd.yml
+    secrets: inherit
+    with:
+      environment: prod
+
+  cicd-status:
+    name: CI/CD Status
+    needs: deploy-cicd
+    runs-on: ubuntu-latest
+    if: always() && needs.prepare.outputs.deploy_cicd == 'true'
+    steps:
+      - name: Check status
+        run: |
+          if [ "${{ needs.deploy-cicd.result }}" == "success" ]; then
+            echo "✅ [SUCCESS] CI/CD phase completed for production"
+          else
+            echo "❌ [FAILED] CI/CD phase failed for production"
+            echo "⚠️ Continuing deployment to show what would be deployed"
+          fi
+
+  # Phase 3: SageMaker
+  deploy-sagemaker:
+    name: Phase 3 - SageMaker Infrastructure
+    needs: [prepare, deploy-foundation, deploy-cicd]
+    if: |
+      always() &&
+      needs.prepare.outputs.deploy_sagemaker == 'true' &&
+      needs.deploy-foundation.result == 'success'
+    uses: ./.github/workflows/phases/03-sagemaker.yml
+    secrets: inherit
+    with:
+      environment: prod
+
+  sagemaker-status:
+    name: SageMaker Status
+    needs: deploy-sagemaker
+    runs-on: ubuntu-latest
+    if: always() && needs.prepare.outputs.deploy_sagemaker == 'true'
+    steps:
+      - name: Check status
+        run: |
+          if [ "${{ needs.deploy-sagemaker.result }}" == "success" ]; then
+            echo "✅ [SUCCESS] SageMaker phase completed for production"
+          else
+            echo "❌ [FAILED] SageMaker phase failed for production"
+            echo "⚠️ Continuing deployment to show what would be deployed"
+          fi
+
+  # Phase 4: MLOps
+  deploy-mlops:
+    name: Phase 4 - MLOps Tools
+    needs: [prepare, deploy-foundation, deploy-sagemaker]
+    if: |
+      always() &&
+      needs.prepare.outputs.deploy_mlops == 'true' &&
+      needs.deploy-foundation.result == 'success'
+    uses: ./.github/workflows/phases/04-mlops.yml
+    secrets: inherit
+    with:
+      environment: prod
+
+  mlops-status:
+    name: MLOps Status
+    needs: deploy-mlops
+    runs-on: ubuntu-latest
+    if: always() && needs.prepare.outputs.deploy_mlops == 'true'
+    steps:
+      - name: Check status
+        run: |
+          if [ "${{ needs.deploy-mlops.result }}" == "success" ]; then
+            echo "✅ [SUCCESS] MLOps phase completed for production"
+          else
+            echo "❌ [FAILED] MLOps phase failed for production"
+            echo "🚨 Critical: Production MLOps deployment failed!"
+          fi
+
+  # Final summary for production
+  prod-summary:
+    name: Production Deployment Summary
+    needs: [prepare, deploy-foundation, deploy-cicd, deploy-sagemaker, deploy-mlops]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Generate summary
+        run: |
+          echo "# 🚀 Production Environment Deployment Summary"
+          echo ""
+          echo "| Phase | Status |"
+          echo "|-------|--------|"
+          
+          if [ "${{ needs.prepare.outputs.deploy_foundation }}" == "true" ]; then
+            if [ "${{ needs.deploy-foundation.result }}" == "success" ]; then
+              echo "| Foundation | ✅ Success |"
+            else
+              echo "| Foundation | ❌ Failed |"
+            fi
+          fi
+          
+          if [ "${{ needs.prepare.outputs.deploy_cicd }}" == "true" ]; then
+            if [ "${{ needs.deploy-cicd.result }}" == "success" ]; then
+              echo "| CI/CD | ✅ Success |"
+            else
+              echo "| CI/CD | ❌ Failed |"
+            fi
+          fi
+          
+          if [ "${{ needs.prepare.outputs.deploy_sagemaker }}" == "true" ]; then
+            if [ "${{ needs.deploy-sagemaker.result }}" == "success" ]; then
+              echo "| SageMaker | ✅ Success |"
+            else
+              echo "| SageMaker | ❌ Failed |"
+            fi
+          fi
+          
+          if [ "${{ needs.prepare.outputs.deploy_mlops }}" == "true" ]; then
+            if [ "${{ needs.deploy-mlops.result }}" == "success" ]; then
+              echo "| MLOps | ✅ Success |"
+            else
+              echo "| MLOps | ❌ Failed |"
+            fi
+          fi
+          
+          echo ""
+          
+          # Check if any phase failed
+          FAILED=false
+          if [ "${{ needs.deploy-foundation.result }}" == "failure" ] || \
+             [ "${{ needs.deploy-cicd.result }}" == "failure" ] || \
+             [ "${{ needs.deploy-sagemaker.result }}" == "failure" ] || \
+             [ "${{ needs.deploy-mlops.result }}" == "failure" ]; then
+            FAILED=true
+          fi
+          
+          if [ "$FAILED" == "true" ]; then
+            echo "❌ **Production deployment completed with failures**"
+            echo "🚨 **CRITICAL: Immediate action required!**"
+            exit 1
+          else
+            echo "✅ **Production deployment completed successfully**"
+            echo "🎉 **All systems operational!**"
+          fi

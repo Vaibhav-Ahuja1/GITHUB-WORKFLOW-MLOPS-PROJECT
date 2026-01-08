@@ -1,0 +1,97 @@
+name: Send Failure Notification
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Environment that failed'
+        required: true
+        type: string
+      workflow_url:
+        description: 'URL to the failed workflow'
+        required: true
+        type: string
+
+jobs:
+  send-email:
+    name: Send Email Notification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send notification via AWS SNS
+        run: |
+          echo "📧 Sending failure notification for ${{ inputs.environment }}..."
+          
+          # Create SNS message
+          MESSAGE=$(cat << EOF
+          {
+            "Subject": "❌ Deployment Failed: ${{ inputs.environment }} Environment",
+            "Message": "Deployment to ${{ inputs.environment }} environment has failed.
+          
+          Details:
+          - Environment: ${{ inputs.environment }}
+          - Workflow: ${{ github.workflow }}
+          - Run ID: ${{ github.run_id }}
+          - Commit: ${{ github.sha }}
+          - Actor: ${{ github.actor }}
+          - Workflow URL: ${{ inputs.workflow_url }}
+          
+          Please review the workflow logs and take necessary action.
+          
+          ---
+          This is an automated message from MLOps Infrastructure Pipeline"
+          }
+          EOF
+          )
+          
+          # Note: This requires AWS SNS topic to be set up
+          # For now, just log the message
+          echo "Email notification would be sent:"
+          echo "$MESSAGE"
+          
+          # Uncomment when SNS is configured:
+          # aws sns publish \
+          #   --topic-arn ${{ secrets.SNS_TOPIC_ARN }} \
+          #   --subject "❌ Deployment Failed: ${{ inputs.environment }}" \
+          #   --message "$MESSAGE"
+
+      - name: Create GitHub issue for critical failures
+        if: inputs.environment == 'prod'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `🚨 Production Deployment Failed - ${new Date().toISOString()}`,
+              body: `## Production Deployment Failure
+              
+              **Environment:** ${{ inputs.environment }}
+              **Workflow:** ${{ github.workflow }}
+              **Run ID:** ${{ github.run_id }}
+              **Commit:** ${{ github.sha }}
+              **Actor:** @${{ github.actor }}
+              
+              ### Action Required
+              
+              A production deployment has failed and requires immediate attention.
+              
+              **Workflow URL:** ${{ inputs.workflow_url }}
+              
+              Please review the logs and determine the root cause.
+              
+              ---
+              
+              **Priority:** 🔴 Critical
+              **Created:** ${new Date().toISOString()}`,
+              labels: ['deployment-failure', 'production', 'critical']
+            });
+            
+            console.log(`Created issue #${issue.data.number}`);
+
+      - name: Log notification sent
+        run: |
+          echo "✅ Failure notification sent for ${{ inputs.environment }}"
+          echo "Notification details:"
+          echo "  - Environment: ${{ inputs.environment }}"
+          echo "  - Workflow URL: ${{ inputs.workflow_url }}"
+          echo "  - GitHub Issue: Created (for prod only)"

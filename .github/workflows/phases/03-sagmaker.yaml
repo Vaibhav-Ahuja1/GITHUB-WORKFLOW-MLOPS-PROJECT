@@ -1,0 +1,140 @@
+name: Phase 3 - SageMaker Infrastructure
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+
+env:
+  AWS_REGION: ${{ secrets.AWS_REGION || 'us-east-1' }}
+  PROJECT_NAME: mlops
+
+jobs:
+  deploy-sagemaker-domain:
+    name: Deploy SageMaker Domain
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy SageMaker Domain
+        run: |
+          echo "🤖 Deploying SageMaker Domain for ${{ inputs.environment }}..."
+          
+          if [ -f "cloudformation/03-sagemaker/domain.yaml" ]; then
+            aws cloudformation deploy \
+              --template-file cloudformation/03-sagemaker/domain.yaml \
+              --stack-name ${PROJECT_NAME}-sagemaker-domain-${{ inputs.environment }} \
+              --parameter-overrides \
+                EnvironmentName=${{ inputs.environment }} \
+                ProjectName=${PROJECT_NAME} \
+              --capabilities CAPABILITY_IAM \
+              --no-fail-on-empty-changeset \
+              --region ${{ env.AWS_REGION }}
+            
+            echo "✅ [SUCCESS] SageMaker Domain deployed for ${{ inputs.environment }}"
+          else
+            echo "⏭️ [SKIPPED] SageMaker Domain template not found (Phase 3 not implemented yet)"
+          fi
+
+  deploy-feature-store:
+    name: Deploy Feature Store
+    needs: deploy-sagemaker-domain
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy Feature Store
+        run: |
+          echo "📊 Deploying Feature Store for ${{ inputs.environment }}..."
+          
+          if [ -f "cloudformation/03-sagemaker/feature-store.yaml" ]; then
+            aws cloudformation deploy \
+              --template-file cloudformation/03-sagemaker/feature-store.yaml \
+              --stack-name ${PROJECT_NAME}-feature-store-${{ inputs.environment }} \
+              --parameter-overrides \
+                EnvironmentName=${{ inputs.environment }} \
+                ProjectName=${PROJECT_NAME} \
+              --capabilities CAPABILITY_IAM \
+              --no-fail-on-empty-changeset \
+              --region ${{ env.AWS_REGION }}
+            
+            echo "✅ [SUCCESS] Feature Store deployed for ${{ inputs.environment }}"
+          else
+            echo "⏭️ [SKIPPED] Feature Store template not found (Phase 3 not implemented yet)"
+          fi
+
+  deploy-model-registry:
+    name: Deploy Model Registry
+    needs: deploy-sagemaker-domain
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy Model Registry
+        run: |
+          echo "📦 Deploying Model Registry for ${{ inputs.environment }}..."
+          
+          if [ -f "cloudformation/03-sagemaker/model-registry.yaml" ]; then
+            aws cloudformation deploy \
+              --template-file cloudformation/03-sagemaker/model-registry.yaml \
+              --stack-name ${PROJECT_NAME}-model-registry-${{ inputs.environment }} \
+              --parameter-overrides \
+                EnvironmentName=${{ inputs.environment }} \
+                ProjectName=${PROJECT_NAME} \
+              --capabilities CAPABILITY_IAM \
+              --no-fail-on-empty-changeset \
+              --region ${{ env.AWS_REGION }}
+            
+            echo "✅ [SUCCESS] Model Registry deployed for ${{ inputs.environment }}"
+          else
+            echo "⏭️ [SKIPPED] Model Registry template not found (Phase 3 not implemented yet)"
+          fi
+
+  sagemaker-summary:
+    name: SageMaker Phase Summary
+    needs: [deploy-sagemaker-domain, deploy-feature-store, deploy-model-registry]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Print summary
+        run: |
+          echo "# 🤖 SageMaker Phase Summary - ${{ inputs.environment }}"
+          echo ""
+          echo "| Component | Status |"
+          echo "|-----------|--------|"
+          echo "| SageMaker Domain | ${{ needs.deploy-sagemaker-domain.result == 'success' && '✅ Success' || '⏭️ Skipped' }} |"
+          echo "| Feature Store | ${{ needs.deploy-feature-store.result == 'success' && '✅ Success' || '⏭️ Skipped' }} |"
+          echo "| Model Registry | ${{ needs.deploy-model-registry.result == 'success' && '✅ Success' || '⏭️ Skipped' }} |"
+          echo ""
+          echo "ℹ️  SageMaker phase templates will be created in Phase 3 implementation"

@@ -1,0 +1,137 @@
+name: Phase 4 - MLOps Tools
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+
+env:
+  AWS_REGION: ${{ secrets.AWS_REGION || 'us-east-1' }}
+  PROJECT_NAME: mlops
+
+jobs:
+  deploy-model-monitoring:
+    name: Deploy Model Monitoring
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy Model Monitoring
+        run: |
+          echo "📈 Deploying Model Monitoring for ${{ inputs.environment }}..."
+          
+          if [ -f "cloudformation/04-mlops/model-monitoring.yaml" ]; then
+            aws cloudformation deploy \
+              --template-file cloudformation/04-mlops/model-monitoring.yaml \
+              --stack-name ${PROJECT_NAME}-model-monitoring-${{ inputs.environment }} \
+              --parameter-overrides \
+                EnvironmentName=${{ inputs.environment }} \
+                ProjectName=${PROJECT_NAME} \
+              --capabilities CAPABILITY_IAM \
+              --no-fail-on-empty-changeset \
+              --region ${{ env.AWS_REGION }}
+            
+            echo "✅ [SUCCESS] Model Monitoring deployed for ${{ inputs.environment }}"
+          else
+            echo "⏭️ [SKIPPED] Model Monitoring template not found (Phase 4 not implemented yet)"
+          fi
+
+  deploy-dashboards:
+    name: Deploy CloudWatch Dashboards
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy Dashboards
+        run: |
+          echo "📊 Deploying CloudWatch Dashboards for ${{ inputs.environment }}..."
+          
+          if [ -f "cloudformation/04-mlops/dashboards.yaml" ]; then
+            aws cloudformation deploy \
+              --template-file cloudformation/04-mlops/dashboards.yaml \
+              --stack-name ${PROJECT_NAME}-dashboards-${{ inputs.environment }} \
+              --parameter-overrides \
+                EnvironmentName=${{ inputs.environment }} \
+                ProjectName=${PROJECT_NAME} \
+              --no-fail-on-empty-changeset \
+              --region ${{ env.AWS_REGION }}
+            
+            echo "✅ [SUCCESS] Dashboards deployed for ${{ inputs.environment }}"
+          else
+            echo "⏭️ [SKIPPED] Dashboards template not found (Phase 4 not implemented yet)"
+          fi
+
+  deploy-alarms:
+    name: Deploy CloudWatch Alarms
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy Alarms
+        run: |
+          echo "🚨 Deploying CloudWatch Alarms for ${{ inputs.environment }}..."
+          
+          if [ -f "cloudformation/04-mlops/alarms.yaml" ]; then
+            aws cloudformation deploy \
+              --template-file cloudformation/04-mlops/alarms.yaml \
+              --stack-name ${PROJECT_NAME}-alarms-${{ inputs.environment }} \
+              --parameter-overrides \
+                EnvironmentName=${{ inputs.environment }} \
+                ProjectName=${PROJECT_NAME} \
+              --capabilities CAPABILITY_IAM \
+              --no-fail-on-empty-changeset \
+              --region ${{ env.AWS_REGION }}
+            
+            echo "✅ [SUCCESS] Alarms deployed for ${{ inputs.environment }}"
+          else
+            echo "⏭️ [SKIPPED] Alarms template not found (Phase 4 not implemented yet)"
+          fi
+
+  mlops-summary:
+    name: MLOps Phase Summary
+    needs: [deploy-model-monitoring, deploy-dashboards, deploy-alarms]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Print summary
+        run: |
+          echo "# 📊 MLOps Phase Summary - ${{ inputs.environment }}"
+          echo ""
+          echo "| Component | Status |"
+          echo "|-----------|--------|"
+          echo "| Model Monitoring | ${{ needs.deploy-model-monitoring.result == 'success' && '✅ Success' || '⏭️ Skipped' }} |"
+          echo "| Dashboards | ${{ needs.deploy-dashboards.result == 'success' && '✅ Success' || '⏭️ Skipped' }} |"
+          echo "| Alarms | ${{ needs.deploy-alarms.result == 'success' && '✅ Success' || '⏭️ Skipped' }} |"
+          echo ""
+          echo "ℹ️  MLOps phase templates will be created in Phase 4 implementation"

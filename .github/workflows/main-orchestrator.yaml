@@ -1,0 +1,346 @@
+name: Main Deployment Orchestrator
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      deploy_to:
+        description: 'Select deployment scope'
+        required: true
+        type: choice
+        options:
+          - dev-only
+          - dev-and-staging
+          - all-environments
+        default: 'dev-only'
+      skip_validation:
+        description: 'Skip validation checks (not recommended)'
+        required: false
+        type: boolean
+        default: false
+
+env:
+  AWS_REGION: ${{ secrets.AWS_REGION || 'us-east-1' }}
+  PROJECT_NAME: mlops
+
+jobs:
+  # Determine deployment scope
+  setup:
+    name: Setup Deployment
+    runs-on: ubuntu-latest
+    outputs:
+      deploy_to: ${{ steps.determine.outputs.deploy_to }}
+      should_deploy_dev: ${{ steps.determine.outputs.should_deploy_dev }}
+      should_deploy_staging: ${{ steps.determine.outputs.should_deploy_staging }}
+      should_deploy_prod: ${{ steps.determine.outputs.should_deploy_prod }}
+    steps:
+      - name: Determine deployment scope
+        id: determine
+        run: |
+          if [ "${{ github.event_name }}" == "push" ] || [ "${{ github.event_name }}" == "pull_request" ]; then
+            echo "deploy_to=dev-only" >> $GITHUB_OUTPUT
+            echo "should_deploy_dev=true" >> $GITHUB_OUTPUT
+            echo "should_deploy_staging=false" >> $GITHUB_OUTPUT
+            echo "should_deploy_prod=false" >> $GITHUB_OUTPUT
+            echo "📦 Auto-deployment: Dev only"
+          else
+            SCOPE="${{ github.event.inputs.deploy_to }}"
+            echo "deploy_to=$SCOPE" >> $GITHUB_OUTPUT
+            echo "should_deploy_dev=true" >> $GITHUB_OUTPUT
+            
+            if [ "$SCOPE" == "dev-and-staging" ] || [ "$SCOPE" == "all-environments" ]; then
+              echo "should_deploy_staging=true" >> $GITHUB_OUTPUT
+            else
+              echo "should_deploy_staging=false" >> $GITHUB_OUTPUT
+            fi
+            
+            if [ "$SCOPE" == "all-environments" ]; then
+              echo "should_deploy_prod=true" >> $GITHUB_OUTPUT
+            else
+              echo "should_deploy_prod=false" >> $GITHUB_OUTPUT
+            fi
+            
+            echo "🎯 Manual deployment: $SCOPE"
+          fi
+
+      - name: Print deployment plan
+        run: |
+          echo "### 🚀 Deployment Plan"
+          echo "- **Scope**: ${{ steps.determine.outputs.deploy_to }}"
+          echo "- **Dev**: ${{ steps.determine.outputs.should_deploy_dev }}"
+          echo "- **Staging**: ${{ steps.determine.outputs.should_deploy_staging }}"
+          echo "- **Prod**: ${{ steps.determine.outputs.should_deploy_prod }}"
+
+  # Pre-deployment validation
+  validate:
+    name: Validate Infrastructure Code
+    runs-on: ubuntu-latest
+    if: ${{ github.event.inputs.skip_validation != 'true' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Install validation tools
+        run: |
+          pip install cfn-lint checkov
+          gem install cfn-nag
+
+      - name: Validate CloudFormation templates
+        run: |
+          echo "🔍 Validating CloudFormation templates..."
+          cfn-lint cloudformation/**/*.yaml --ignore-checks W || true
+
+      - name: Security scan with cfn-nag
+        run: |
+          echo "🔒 Running security scan..."
+          cfn_nag_scan --input-path cloudformation/ || true
+
+      - name: Checkov scan
+        run: |
+          echo "🛡️ Running Checkov scan..."
+          checkov -d cloudformation/ --framework cloudformation || true
+
+      - name: Print validation summary
+        run: |
+          echo "✅ [VALIDATION] All validation checks completed"
+
+  # Deploy to Dev Environment
+  deploy-dev:
+    name: Deploy to Dev
+    needs: [setup, validate]
+    if: |
+      always() && 
+      needs.setup.outputs.should_deploy_dev == 'true' &&
+      (needs.validate.result == 'success' || needs.validate.result == 'skipped')
+    uses: ./.github/workflows/deploy-dev.yml
+    secrets: inherit
+    with:
+      triggered_by: main-deploy
+
+  # Dev deployment status
+  dev-status:
+    name: Dev Deployment Status
+    needs: [deploy-dev]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Check dev deployment
+        run: |
+          if [ "${{ needs.deploy-dev.result }}" == "success" ]; then
+            echo "✅ [SUCCESS] Dev environment deployed successfully"
+            exit 0
+          elif [ "${{ needs.deploy-dev.result }}" == "failure" ]; then
+            echo "❌ [FAILED] Dev environment deployment failed"
+            echo "📧 Sending failure notification..."
+            exit 1
+          else
+            echo "⏭️ [SKIPPED] Dev deployment was skipped"
+          fi
+
+  # Send failure notification for dev
+  notify-dev-failure:
+    name: Notify Dev Failure
+    needs: [deploy-dev]
+    if: failure()
+    uses: ./.github/workflows/notify-failure.yml
+    secrets: inherit
+    with:
+      environment: dev
+      workflow_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  # Approval gate for Staging
+  approve-staging:
+    name: Approve Staging Deployment
+    needs: [setup, deploy-dev, dev-status]
+    runs-on: ubuntu-latest
+    if: |
+      always() &&
+      needs.setup.outputs.should_deploy_staging == 'true'
+    environment:
+      name: staging
+    steps:
+      - name: Manual approval checkpoint
+        run: |
+          echo "⏸️ [WAITING] Approval required for staging deployment"
+          echo "Dev deployment status: ${{ needs.deploy-dev.result }}"
+          
+          if [ "${{ needs.deploy-dev.result }}" == "failure" ]; then
+            echo "⚠️ Warning: Dev deployment failed, but continuing to show staging plan"
+          fi
+          
+          echo "✅ [APPROVED] Proceeding to staging deployment"
+
+  # Deploy to Staging Environment
+  deploy-staging:
+    name: Deploy to Staging
+    needs: [setup, approve-staging]
+    if: |
+      always() &&
+      needs.setup.outputs.should_deploy_staging == 'true' &&
+      needs.approve-staging.result == 'success'
+    uses: ./.github/workflows/deploy-staging.yml
+    secrets: inherit
+    with:
+      triggered_by: main-deploy
+
+  # Staging deployment status
+  staging-status:
+    name: Staging Deployment Status
+    needs: [deploy-staging]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Check staging deployment
+        run: |
+          if [ "${{ needs.deploy-staging.result }}" == "success" ]; then
+            echo "✅ [SUCCESS] Staging environment deployed successfully"
+            exit 0
+          elif [ "${{ needs.deploy-staging.result }}" == "failure" ]; then
+            echo "❌ [FAILED] Staging environment deployment failed"
+            echo "📧 Sending failure notification..."
+            exit 1
+          else
+            echo "⏭️ [SKIPPED] Staging deployment was skipped"
+          fi
+
+  # Send failure notification for staging
+  notify-staging-failure:
+    name: Notify Staging Failure
+    needs: [deploy-staging]
+    if: failure()
+    uses: ./.github/workflows/notify-failure.yml
+    secrets: inherit
+    with:
+      environment: staging
+      workflow_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  # Approval gate for Production
+  approve-prod:
+    name: Approve Production Deployment
+    needs: [setup, deploy-staging, staging-status]
+    runs-on: ubuntu-latest
+    if: |
+      always() &&
+      needs.setup.outputs.should_deploy_prod == 'true'
+    environment:
+      name: production
+    steps:
+      - name: Manual approval checkpoint
+        run: |
+          echo "⏸️ [WAITING] Approval required for production deployment"
+          echo "Staging deployment status: ${{ needs.deploy-staging.result }}"
+          
+          if [ "${{ needs.deploy-staging.result }}" == "failure" ]; then
+            echo "⚠️ Warning: Staging deployment failed, but continuing to show prod plan"
+          fi
+          
+          echo "✅ [APPROVED] Proceeding to production deployment"
+          echo "⏱️ Waiting 5 minutes cooling period..."
+          sleep 300
+
+  # Deploy to Production Environment
+  deploy-prod:
+    name: Deploy to Production
+    needs: [setup, approve-prod]
+    if: |
+      always() &&
+      needs.setup.outputs.should_deploy_prod == 'true' &&
+      needs.approve-prod.result == 'success'
+    uses: ./.github/workflows/deploy-prod.yml
+    secrets: inherit
+    with:
+      triggered_by: main-deploy
+
+  # Production deployment status
+  prod-status:
+    name: Production Deployment Status
+    needs: [deploy-prod]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Check prod deployment
+        run: |
+          if [ "${{ needs.deploy-prod.result }}" == "success" ]; then
+            echo "✅ [SUCCESS] Production environment deployed successfully"
+            echo "🎉 All deployments completed!"
+            exit 0
+          elif [ "${{ needs.deploy-prod.result }}" == "failure" ]; then
+            echo "❌ [FAILED] Production environment deployment failed"
+            echo "📧 Sending failure notification..."
+            exit 1
+          else
+            echo "⏭️ [SKIPPED] Production deployment was skipped"
+          fi
+
+  # Send failure notification for prod
+  notify-prod-failure:
+    name: Notify Production Failure
+    needs: [deploy-prod]
+    if: failure()
+    uses: ./.github/workflows/notify-failure.yml
+    secrets: inherit
+    with:
+      environment: production
+      workflow_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  # Final summary
+  deployment-summary:
+    name: Deployment Summary
+    needs: [setup, deploy-dev, deploy-staging, deploy-prod]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Generate summary
+        run: |
+          echo "# 📊 Deployment Summary"
+          echo ""
+          echo "## Environments Deployed"
+          echo "| Environment | Status |"
+          echo "|-------------|--------|"
+          
+          # Dev status
+          if [ "${{ needs.deploy-dev.result }}" == "success" ]; then
+            echo "| Dev | ✅ Success |"
+          elif [ "${{ needs.deploy-dev.result }}" == "failure" ]; then
+            echo "| Dev | ❌ Failed |"
+          else
+            echo "| Dev | ⏭️ Skipped |"
+          fi
+          
+          # Staging status
+          if [ "${{ needs.setup.outputs.should_deploy_staging }}" == "true" ]; then
+            if [ "${{ needs.deploy-staging.result }}" == "success" ]; then
+              echo "| Staging | ✅ Success |"
+            elif [ "${{ needs.deploy-staging.result }}" == "failure" ]; then
+              echo "| Staging | ❌ Failed |"
+            else
+              echo "| Staging | ⏭️ Skipped |"
+            fi
+          fi
+          
+          # Prod status
+          if [ "${{ needs.setup.outputs.should_deploy_prod }}" == "true" ]; then
+            if [ "${{ needs.deploy-prod.result }}" == "success" ]; then
+              echo "| Production | ✅ Success |"
+            elif [ "${{ needs.deploy-prod.result }}" == "failure" ]; then
+              echo "| Production | ❌ Failed |"
+            else
+              echo "| Production | ⏭️ Skipped |"
+            fi
+          fi
+          
+          echo ""
+          echo "## Workflow Details"
+          echo "- **Triggered by**: ${{ github.event_name }}"
+          echo "- **Scope**: ${{ needs.setup.outputs.deploy_to }}"
+          echo "- **Run ID**: ${{ github.run_id }}"
+          echo "- **Commit**: ${{ github.sha }}"

@@ -1,0 +1,106 @@
+name: Phase 2 - CI/CD Pipeline
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+
+env:
+  AWS_REGION: ${{ secrets.AWS_REGION || 'us-east-1' }}
+  PROJECT_NAME: mlops
+
+jobs:
+  deploy-codepipeline:
+    name: Deploy CodePipeline
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy CodePipeline stack
+        run: |
+          echo "🔄 Deploying CodePipeline for ${{ inputs.environment }}..."
+          
+          # Note: This is a placeholder - actual template to be created in Phase 2
+          if [ -f "cloudformation/02-cicd/codepipeline.yaml" ]; then
+            aws cloudformation deploy \
+              --template-file cloudformation/02-cicd/codepipeline.yaml \
+              --stack-name ${PROJECT_NAME}-codepipeline-${{ inputs.environment }} \
+              --parameter-overrides \
+                EnvironmentName=${{ inputs.environment }} \
+                ProjectName=${PROJECT_NAME} \
+              --capabilities CAPABILITY_IAM \
+              --no-fail-on-empty-changeset \
+              --region ${{ env.AWS_REGION }}
+            
+            echo "✅ [SUCCESS] CodePipeline deployed for ${{ inputs.environment }}"
+          else
+            echo "⏭️ [SKIPPED] CodePipeline template not found (Phase 2 not implemented yet)"
+          fi
+
+  deploy-codebuild:
+    name: Deploy CodeBuild Projects
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy CodeBuild projects
+        run: |
+          echo "🏗️ Deploying CodeBuild projects for ${{ inputs.environment }}..."
+          
+          if [ -f "cloudformation/02-cicd/codebuild-projects.yaml" ]; then
+            aws cloudformation deploy \
+              --template-file cloudformation/02-cicd/codebuild-projects.yaml \
+              --stack-name ${PROJECT_NAME}-codebuild-${{ inputs.environment }} \
+              --parameter-overrides \
+                EnvironmentName=${{ inputs.environment }} \
+                ProjectName=${PROJECT_NAME} \
+              --capabilities CAPABILITY_IAM \
+              --no-fail-on-empty-changeset \
+              --region ${{ env.AWS_REGION }}
+            
+            echo "✅ [SUCCESS] CodeBuild projects deployed for ${{ inputs.environment }}"
+          else
+            echo "⏭️ [SKIPPED] CodeBuild template not found (Phase 2 not implemented yet)"
+          fi
+
+  cicd-summary:
+    name: CI/CD Phase Summary
+    needs: [deploy-codepipeline, deploy-codebuild]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Print summary
+        run: |
+          echo "# 🔄 CI/CD Phase Summary - ${{ inputs.environment }}"
+          echo ""
+          echo "| Component | Status |"
+          echo "|-----------|--------|"
+          echo "| CodePipeline | ${{ needs.deploy-codepipeline.result == 'success' && '✅ Success' || '⏭️ Skipped' }} |"
+          echo "| CodeBuild | ${{ needs.deploy-codebuild.result == 'success' && '✅ Success' || '⏭️ Skipped' }} |"
+          echo ""
+          echo "ℹ️  CI/CD phase templates will be created in Phase 2 implementation"
