@@ -1,0 +1,541 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'GitHub self-hosted runner with Spot Instance support'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: mlops
+
+  GitHubOrg:
+    Type: String
+    Description: GitHub organization or username
+    
+  GitHubRepo:
+    Type: String
+    Description: GitHub repository name
+    
+  GitHubTokenSecretArn:
+    Type: String
+    Description: ARN of Secrets Manager secret containing GitHub PAT
+    
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues:
+      - t3.small
+      - t3.medium
+      - t3.large
+    Description: EC2 instance type
+
+  UseSpotInstances:
+    Type: String
+    Default: 'true'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Use Spot Instances for cost savings (70% cheaper)
+
+Conditions:
+  UseSpot: !Equals [!Ref UseSpotInstances, 'true']
+
+Mappings:
+  RegionMap:
+    us-east-1:
+      AMI: ami-0c101f26f147fa7fd
+    us-west-2:
+      AMI: ami-0d081196e3df05f4d
+    eu-west-1:
+      AMI: ami-0d71ea30463e0ff8d
+    ap-southeast-1:
+      AMI: ami-0497a974f8d5dcef8
+
+Resources:
+  # IAM Role for Runner
+  RunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-github-runner-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: 'sts:AssumeRole'
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      Policies:
+        - PolicyName: DeploymentPermissions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # S3 Full Access to project buckets
+              - Effect: Allow
+                Action: 's3:*'
+                Resource:
+                  - !Sub 'arn:aws:s3:::${ProjectName}-*'
+                  - !Sub 'arn:aws:s3:::${ProjectName}-*/*'
+              
+              # Secrets Manager Access
+              - Effect: Allow
+                Action:
+                  - 'secretsmanager:GetSecretValue'
+                  - 'secretsmanager:DescribeSecret'
+                Resource: 
+                  - !Ref GitHubTokenSecretArn
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectName}/*'
+              
+              # CloudFormation Full Access
+              - Effect: Allow
+                Action: 'cloudformation:*'
+                Resource: '*'
+              
+              # IAM Permissions (limited to project resources)
+              - Effect: Allow
+                Action:
+                  - 'iam:CreateRole'
+                  - 'iam:DeleteRole'
+                  - 'iam:PutRolePolicy'
+                  - 'iam:DeleteRolePolicy'
+                  - 'iam:AttachRolePolicy'
+                  - 'iam:DetachRolePolicy'
+                  - 'iam:GetRole'
+                  - 'iam:GetRolePolicy'
+                  - 'iam:PassRole'
+                  - 'iam:TagRole'
+                  - 'iam:UntagRole'
+                  - 'iam:ListRolePolicies'
+                  - 'iam:ListAttachedRolePolicies'
+                  - 'iam:CreateInstanceProfile'
+                  - 'iam:DeleteInstanceProfile'
+                  - 'iam:AddRoleToInstanceProfile'
+                  - 'iam:RemoveRoleFromInstanceProfile'
+                  - 'iam:GetInstanceProfile'
+                Resource:
+                  - !Sub 'arn:aws:iam::${AWS::AccountId}:role/${ProjectName}-*'
+                  - !Sub 'arn:aws:iam::${AWS::AccountId}:instance-profile/${ProjectName}-*'
+              
+              # IAM List Operations
+              - Effect: Allow
+                Action:
+                  - 'iam:ListRoles'
+                  - 'iam:ListInstanceProfiles'
+                Resource: '*'
+              
+              # SageMaker Full Access
+              - Effect: Allow
+                Action: 'sagemaker:*'
+                Resource: '*'
+              
+              # EC2 Permissions
+              - Effect: Allow
+                Action:
+                  - 'ec2:Describe*'
+                  - 'ec2:CreateTags'
+                  - 'ec2:DeleteTags'
+                  - 'ec2:*Vpc*'
+                  - 'ec2:*Subnet*'
+                  - 'ec2:*SecurityGroup*'
+                  - 'ec2:*RouteTable*'
+                  - 'ec2:*InternetGateway*'
+                  - 'ec2:*NatGateway*'
+                  - 'ec2:*VpcPeeringConnection*'
+                  - 'ec2:*VpcEndpoint*'
+                  - 'ec2:*NetworkInterface*'
+                  - 'ec2:*Address*'
+                  - 'ec2:*FlowLogs*'
+                Resource: '*'
+              
+              # Auto Scaling
+              - Effect: Allow
+                Action:
+                  - 'autoscaling:*'
+                Resource: '*'
+              
+              # KMS Permissions
+              - Effect: Allow
+                Action:
+                  - 'kms:Decrypt'
+                  - 'kms:DescribeKey'
+                  - 'kms:CreateGrant'
+                  - 'kms:Encrypt'
+                  - 'kms:GenerateDataKey'
+                Resource: '*'
+              
+              # ECR Permissions
+              - Effect: Allow
+                Action:
+                  - 'ecr:GetAuthorizationToken'
+                  - 'ecr:BatchCheckLayerAvailability'
+                  - 'ecr:GetDownloadUrlForLayer'
+                  - 'ecr:BatchGetImage'
+                  - 'ecr:PutImage'
+                  - 'ecr:InitiateLayerUpload'
+                  - 'ecr:UploadLayerPart'
+                  - 'ecr:CompleteLayerUpload'
+                  - 'ecr:CreateRepository'
+                  - 'ecr:DescribeRepositories'
+                Resource: '*'
+              
+              # CloudWatch Logs
+              - Effect: Allow
+                Action:
+                  - 'logs:CreateLogGroup'
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                  - 'logs:DescribeLogGroups'
+                  - 'logs:DescribeLogStreams'
+                Resource: '*'
+              
+              # SNS for Notifications
+              - Effect: Allow
+                Action:
+                  - 'sns:Publish'
+                  - 'sns:CreateTopic'
+                  - 'sns:Subscribe'
+                Resource: '*'
+
+  RunnerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub '${ProjectName}-github-runner-profile'
+      Roles:
+        - !Ref RunnerRole
+
+  # Security Group for Runner
+  RunnerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub '${ProjectName}-github-runner-sg'
+      GroupDescription: Security group for GitHub runner
+      VpcId:
+        Fn::ImportValue: !Sub '${ProjectName}-dev-vpc-id'
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-github-runner-sg'
+
+  # Launch Template
+  RunnerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub '${ProjectName}-github-runner-template'
+      LaunchTemplateData:
+        ImageId: !FindInMap [RegionMap, !Ref 'AWS::Region', AMI]
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Arn: !GetAtt RunnerInstanceProfile.Arn
+        SecurityGroupIds:
+          - !Ref RunnerSecurityGroup
+        MetadataOptions:
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+        InstanceMarketOptions: !If
+          - UseSpot
+          - MarketType: spot
+            SpotOptions:
+              MaxPrice: '0.05'
+              SpotInstanceType: one-time
+              InstanceInterruptionBehavior: terminate
+          - !Ref AWS::NoValue
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 50
+              VolumeType: gp3
+              Iops: 3000
+              Throughput: 125
+              Encrypted: true
+              DeleteOnTermination: true
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub '${ProjectName}-github-runner'
+              - Key: Project
+                Value: !Ref ProjectName
+              - Key: ManagedBy
+                Value: AutoScaling
+          - ResourceType: volume
+            Tags:
+              - Key: Name
+                Value: !Sub '${ProjectName}-github-runner-volume'
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -e
+            exec > >(tee /var/log/user-data.log)
+            exec 2>&1
+            
+            echo "===== Starting GitHub Runner Setup ====="
+            echo "Timestamp: $(date)"
+            
+            # Update system
+            echo "Updating system packages..."
+            dnf update -y
+            
+            # Install dependencies
+            echo "Installing dependencies..."
+            dnf install -y \
+              git curl wget docker jq unzip \
+              python3 python3-pip \
+              ruby rubygems \
+              amazon-cloudwatch-agent
+            
+            # Start Docker
+            echo "Starting Docker service..."
+            systemctl start docker
+            systemctl enable docker
+            usermod -aG docker ec2-user
+            
+            # Install AWS CLI v2
+            echo "Installing AWS CLI v2..."
+            curl -s "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+            unzip -q awscliv2.zip
+            ./aws/install
+            rm -rf aws awscliv2.zip
+            
+            # Install cfn-lint and cfn-nag
+            echo "Installing validation tools..."
+            pip3 install cfn-lint checkov --quiet
+            gem install cfn-nag --no-document
+            
+            # Install Docker Compose
+            echo "Installing Docker Compose..."
+            DOCKER_COMPOSE_VERSION=$(curl -s https://api.github.com/repos/docker/compose/releases/latest | jq -r .tag_name)
+            curl -sL "https://github.com/docker/compose/releases/download/${!DOCKER_COMPOSE_VERSION}/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
+            chmod +x /usr/local/bin/docker-compose
+            
+            # Create runner directory
+            echo "Setting up GitHub Actions runner..."
+            mkdir -p /opt/actions-runner
+            cd /opt/actions-runner
+            
+            # Get GitHub token from Secrets Manager
+            echo "Retrieving GitHub token..."
+            GITHUB_TOKEN=$(aws secretsmanager get-secret-value \
+              --secret-id ${GitHubTokenSecretArn} \
+              --region ${AWS::Region} \
+              --query SecretString \
+              --output text | jq -r .token)
+            
+            if [ -z "$GITHUB_TOKEN" ] || [ "$GITHUB_TOKEN" == "null" ]; then
+              echo "ERROR: Failed to retrieve GitHub token"
+              exit 1
+            fi
+            
+            # Download GitHub Actions runner
+            echo "Downloading GitHub Actions runner..."
+            RUNNER_VERSION=$(curl -s https://api.github.com/repos/actions/runner/releases/latest | jq -r .tag_name | sed 's/v//')
+            curl -sO -L https://github.com/actions/runner/releases/download/v${!RUNNER_VERSION}/actions-runner-linux-x64-${!RUNNER_VERSION}.tar.gz
+            tar xzf actions-runner-linux-x64-${!RUNNER_VERSION}.tar.gz
+            rm actions-runner-linux-x64-${!RUNNER_VERSION}.tar.gz
+            
+            # Get registration token
+            echo "Getting runner registration token..."
+            RUNNER_TOKEN=$(curl -s -X POST \
+              -H "Authorization: token $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github.v3+json" \
+              https://api.github.com/repos/${GitHubOrg}/${GitHubRepo}/actions/runners/registration-token | jq -r .token)
+            
+            if [ -z "$RUNNER_TOKEN" ] || [ "$RUNNER_TOKEN" == "null" ]; then
+              echo "ERROR: Failed to get registration token"
+              exit 1
+            fi
+            
+            # Configure runner
+            echo "Configuring runner..."
+            ./config.sh \
+              --url https://github.com/${GitHubOrg}/${GitHubRepo} \
+              --token $RUNNER_TOKEN \
+              --name "$(hostname)-$(date +%s)" \
+              --labels self-hosted,linux,x64,${ProjectName},aws \
+              --work _work \
+              --unattended \
+              --replace
+            
+            # Install as service
+            echo "Installing runner as service..."
+            ./svc.sh install ec2-user
+            ./svc.sh start
+            
+            # Configure CloudWatch agent
+            echo "Configuring CloudWatch agent..."
+            cat > /opt/aws/amazon-cloudwatch-agent/etc/config.json <<EOF
+            {
+              "logs": {
+                "logs_collected": {
+                  "files": {
+                    "collect_list": [
+                      {
+                        "file_path": "/opt/actions-runner/_diag/*.log",
+                        "log_group_name": "/aws/ec2/${ProjectName}-github-runner",
+                        "log_stream_name": "{instance_id}/runner",
+                        "timezone": "UTC"
+                      },
+                      {
+                        "file_path": "/var/log/user-data.log",
+                        "log_group_name": "/aws/ec2/${ProjectName}-github-runner",
+                        "log_stream_name": "{instance_id}/user-data",
+                        "timezone": "UTC"
+                      }
+                    ]
+                  }
+                }
+              },
+              "metrics": {
+                "namespace": "${ProjectName}/GitHubRunner",
+                "metrics_collected": {
+                  "disk": {
+                    "measurement": [
+                      {"name": "used_percent", "rename": "DiskUsedPercent"}
+                    ],
+                    "metrics_collection_interval": 60,
+                    "resources": ["*"]
+                  },
+                  "mem": {
+                    "measurement": [
+                      {"name": "mem_used_percent", "rename": "MemoryUsedPercent"}
+                    ],
+                    "metrics_collection_interval": 60
+                  },
+                  "cpu": {
+                    "measurement": [
+                      {"name": "cpu_usage_active", "rename": "CPUUsageActive"}
+                    ],
+                    "metrics_collection_interval": 60
+                  }
+                }
+              }
+            }
+            EOF
+            
+            # Start CloudWatch agent
+            echo "Starting CloudWatch agent..."
+            /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+              -a fetch-config \
+              -m ec2 \
+              -s \
+              -c file:/opt/aws/amazon-cloudwatch-agent/etc/config.json
+            
+            echo "===== GitHub Runner Setup Complete ====="
+            echo "Runner Status:"
+            systemctl status actions.runner --no-pager
+            
+            echo "Setup completed at: $(date)"
+
+  # Auto Scaling Group
+  RunnerAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub '${ProjectName}-github-runner-asg'
+      LaunchTemplate:
+        LaunchTemplateId: !Ref RunnerLaunchTemplate
+        Version: !GetAtt RunnerLaunchTemplate.LatestVersionNumber
+      MinSize: 1
+      MaxSize: 1
+      DesiredCapacity: 1
+      HealthCheckType: EC2
+      HealthCheckGracePeriod: 300
+      VPCZoneIdentifier:
+        - Fn::ImportValue: !Sub '${ProjectName}-dev-private-subnet-1-id'
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-github-runner'
+          PropagateAtLaunch: true
+        - Key: Project
+          Value: !Ref ProjectName
+          PropagateAtLaunch: true
+        - Key: ManagedBy
+          Value: AutoScaling
+          PropagateAtLaunch: true
+
+  # CloudWatch Log Group
+  RunnerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/ec2/${ProjectName}-github-runner'
+      RetentionInDays: 7
+
+  # SNS Topic for notifications
+  RunnerNotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${ProjectName}-github-runner-notifications'
+      DisplayName: GitHub Runner Notifications
+
+  # CloudWatch Alarms
+  HighCPUAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-runner-high-cpu'
+      AlarmDescription: Alert when runner CPU usage is high
+      MetricName: CPUUtilization
+      Namespace: AWS/EC2
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref RunnerNotificationTopic
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !Ref RunnerAutoScalingGroup
+
+  HighDiskUsageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectName}-runner-high-disk'
+      AlarmDescription: Alert when runner disk usage is high
+      MetricName: DiskUsedPercent
+      Namespace: !Sub '${ProjectName}/GitHubRunner'
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref RunnerNotificationTopic
+
+Outputs:
+  AutoScalingGroupName:
+    Description: Auto Scaling Group name
+    Value: !Ref RunnerAutoScalingGroup
+    Export:
+      Name: !Sub '${ProjectName}-runner-asg-name'
+
+  RunnerRoleArn:
+    Description: IAM role ARN for runner
+    Value: !GetAtt RunnerRole.Arn
+    Export:
+      Name: !Sub '${ProjectName}-runner-role-arn'
+
+  SecurityGroupId:
+    Description: Security group ID
+    Value: !Ref RunnerSecurityGroup
+    Export:
+      Name: !Sub '${ProjectName}-runner-sg-id'
+
+  NotificationTopicArn:
+    Description: SNS topic for notifications
+    Value: !Ref RunnerNotificationTopic
+    Export:
+      Name: !Sub '${ProjectName}-runner-notification-topic'
+
+  LogGroupName:
+    Description: CloudWatch log group name
+    Value: !Ref RunnerLogGroup
+    Export:
+      Name: !Sub '${ProjectName}-runner-log-group'

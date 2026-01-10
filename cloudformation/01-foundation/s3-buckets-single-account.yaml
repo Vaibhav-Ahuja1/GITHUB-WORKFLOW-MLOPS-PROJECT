@@ -1,0 +1,408 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'S3 buckets for ML artifacts with encryption and lifecycle policies'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: mlops
+    Description: Project name for resource naming
+
+Resources:
+  # KMS Key for bucket encryption
+  BucketEncryptionKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub '${ProjectName} S3 bucket encryption key'
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: Enable IAM User Permissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+          - Sid: Allow S3 to use key
+            Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:GenerateDataKey'
+            Resource: '*'
+          - Sid: Allow CloudFormation to use key
+            Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:DescribeKey'
+            Resource: '*'
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-s3-kms-key'
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  BucketEncryptionKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/${ProjectName}-s3'
+      TargetKeyId: !Ref BucketEncryptionKey
+
+  # CloudFormation Templates Bucket
+  TemplatesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectName}-cfn-templates-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt BucketEncryptionKey.Arn
+            BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldVersions
+            Status: Enabled
+            NoncurrentVersionExpirationInDays: 30
+          - Id: TransitionOldVersions
+            Status: Enabled
+            NoncurrentVersionTransitions:
+              - TransitionInDays: 7
+                StorageClass: STANDARD_IA
+      LoggingConfiguration:
+        DestinationBucketName: !Ref LogsBucket
+        LogFilePrefix: cfn-templates/
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-cfn-templates'
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Purpose
+          Value: CloudFormation Templates
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # Artifacts Bucket (organized by environment)
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectName}-artifacts-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt BucketEncryptionKey.Arn
+            BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: TransitionDevToIA
+            Status: Enabled
+            Prefix: dev/
+            Transitions:
+              - TransitionInDays: 7
+                StorageClass: STANDARD_IA
+            ExpirationInDays: 30
+          - Id: TransitionStagingToIA
+            Status: Enabled
+            Prefix: staging/
+            Transitions:
+              - TransitionInDays: 14
+                StorageClass: STANDARD_IA
+            ExpirationInDays: 60
+          - Id: TransitionProdToIA
+            Status: Enabled
+            Prefix: prod/
+            Transitions:
+              - TransitionInDays: 30
+                StorageClass: STANDARD_IA
+          - Id: DeleteOldVersions
+            Status: Enabled
+            NoncurrentVersionExpirationInDays: 30
+      LoggingConfiguration:
+        DestinationBucketName: !Ref LogsBucket
+        LogFilePrefix: artifacts/
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-artifacts'
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Purpose
+          Value: Build Artifacts
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # Model Artifacts Bucket (separate for model storage)
+  ModelsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectName}-models-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt BucketEncryptionKey.Arn
+            BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: IntelligentTiering
+            Status: Enabled
+            Transitions:
+              - TransitionInDays: 0
+                StorageClass: INTELLIGENT_TIERING
+      LoggingConfiguration:
+        DestinationBucketName: !Ref LogsBucket
+        LogFilePrefix: models/
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-models'
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Purpose
+          Value: ML Model Artifacts
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # Data Lake Bucket (raw and processed data)
+  DataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectName}-data-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt BucketEncryptionKey.Arn
+            BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: TransitionRawData
+            Status: Enabled
+            Prefix: raw/
+            Transitions:
+              - TransitionInDays: 30
+                StorageClass: STANDARD_IA
+              - TransitionInDays: 90
+                StorageClass: GLACIER
+          - Id: TransitionProcessedData
+            Status: Enabled
+            Prefix: processed/
+            Transitions:
+              - TransitionInDays: 60
+                StorageClass: STANDARD_IA
+      LoggingConfiguration:
+        DestinationBucketName: !Ref LogsBucket
+        LogFilePrefix: data/
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-data'
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Purpose
+          Value: Data Lake
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # Logs Bucket (for S3 access logs)
+  LogsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectName}-logs-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldLogs
+            Status: Enabled
+            ExpirationInDays: 90
+          - Id: TransitionToGlacier
+            Status: Enabled
+            Transitions:
+              - TransitionInDays: 30
+                StorageClass: GLACIER
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerPreferred
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-logs'
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Purpose
+          Value: Access Logs
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # Bucket Policy for CloudFormation Templates
+  TemplatesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TemplatesBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFormationRead
+            Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action:
+              - 's3:GetObject'
+              - 's3:ListBucket'
+            Resource:
+              - !GetAtt TemplatesBucket.Arn
+              - !Sub '${TemplatesBucket.Arn}/*'
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt TemplatesBucket.Arn
+              - !Sub '${TemplatesBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+
+  # Bucket Policy for Artifacts
+  ArtifactsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt ArtifactsBucket.Arn
+              - !Sub '${ArtifactsBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+          - Sid: EnforceEncryption
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:PutObject'
+            Resource: !Sub '${ArtifactsBucket.Arn}/*'
+            Condition:
+              StringNotEquals:
+                's3:x-amz-server-side-encryption': 'aws:kms'
+
+  # Bucket Policy for Models
+  ModelsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ModelsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt ModelsBucket.Arn
+              - !Sub '${ModelsBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+
+  # Bucket Policy for Data Lake
+  DataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DataBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt DataBucket.Arn
+              - !Sub '${DataBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+
+Outputs:
+  TemplatesBucketName:
+    Description: CloudFormation templates bucket
+    Value: !Ref TemplatesBucket
+    Export:
+      Name: !Sub '${ProjectName}-cfn-templates-bucket'
+
+  ArtifactsBucketName:
+    Description: Build artifacts bucket
+    Value: !Ref ArtifactsBucket
+    Export:
+      Name: !Sub '${ProjectName}-artifacts-bucket'
+
+  ModelsBucketName:
+    Description: Model artifacts bucket
+    Value: !Ref ModelsBucket
+    Export:
+      Name: !Sub '${ProjectName}-models-bucket'
+
+  DataBucketName:
+    Description: Data lake bucket
+    Value: !Ref DataBucket
+    Export:
+      Name: !Sub '${ProjectName}-data-bucket'
+
+  LogsBucketName:
+    Description: Access logs bucket
+    Value: !Ref LogsBucket
+    Export:
+      Name: !Sub '${ProjectName}-logs-bucket'
+
+  KMSKeyId:
+    Description: KMS Key ID for bucket encryption
+    Value: !Ref BucketEncryptionKey
+    Export:
+      Name: !Sub '${ProjectName}-s3-kms-key-id'
+
+  KMSKeyArn:
+    Description: KMS Key ARN for bucket encryption
+    Value: !GetAtt BucketEncryptionKey.Arn
+    Export:
+      Name: !Sub '${ProjectName}-s3-kms-key-arn'
