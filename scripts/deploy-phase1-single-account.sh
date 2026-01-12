@@ -102,14 +102,17 @@ echo -e "${GREEN}✓ Configuration saved${NC}"
 echo ""
 echo -e "${BLUE}=== Validating CloudFormation Templates ===${NC}"
 
-TEMPLATE_DIR="$SCRIPT_DIR/cloudformation/01-foundation"
+TEMPLATE_DIR="$(cd "$SCRIPT_DIR/../cloudformation/01-foundation" && pwd)"
 
 for template in shared-network.yaml environment-vpc.yaml s3-buckets-single-account.yaml github-runner-single.yaml; do
     if [ -f "$TEMPLATE_DIR/$template" ]; then
         echo -n "Validating $template... "
+        # if aws cloudformation validate-template \
+        #     --template-body file://"$TEMPLATE_DIR/$template" \
+        #     --region $AWS_REGION &> /dev/null; then
         if aws cloudformation validate-template \
-            --template-body file://"$TEMPLATE_DIR/$template" \
-            --region $AWS_REGION &> /dev/null; then
+            --template-body "$(cat "$TEMPLATE_DIR/$template")" \
+            --region "$AWS_REGION"; then
             echo -e "${GREEN}✓${NC}"
         else
             echo -e "${RED}✗ Failed${NC}"
