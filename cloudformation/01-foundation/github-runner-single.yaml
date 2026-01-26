@@ -24,7 +24,7 @@ Parameters:
     AllowedValues:
       - t3.small
       - t3.medium
-      - t3.large
+      - t3.medium
     Description: EC2 instance type
 
   UseSpotInstances:
@@ -38,17 +38,18 @@ Parameters:
 Conditions:
   UseSpot: !Equals [!Ref UseSpotInstances, 'true']
 
+
 Mappings:
   RegionMap:
     us-east-1:
-      AMI: ami-0c101f26f147fa7fd
+      AMI: ami-0ecb62995f68bb549
     us-west-2:
-      AMI: ami-0d081196e3df05f4d
+      AMI: ami-03d5c68bab01f3496
     eu-west-1:
-      AMI: ami-0d71ea30463e0ff8d
+      AMI: ami-0c38b837c2da53d28
     ap-southeast-1:
-      AMI: ami-0497a974f8d5dcef8
-
+      AMI: ami-060e277c0d4cce553
+  
 Resources:
   # IAM Role for Runner
   RunnerRole:
@@ -271,169 +272,222 @@ Resources:
             Tags:
               - Key: Name
                 Value: !Sub '${ProjectName}-github-runner-volume'
+
         UserData:
           Fn::Base64: !Sub |
             #!/bin/bash
             set -e
-            exec > >(tee /var/log/user-data.log)
-            exec 2>&1
+            # Direct logs to user-data.log so you can see them in the console
+            exec > >(tee /var/log/user-data.log) 2>&1
+
+            echo "Starting Ubuntu Setup..."
+            apt-get update -y
             
-            echo "===== Starting GitHub Runner Setup ====="
-            echo "Timestamp: $(date)"
-            
-            # Update system
-            echo "Updating system packages..."
-            dnf update -y
-            
-            # Install dependencies
-            echo "Installing dependencies..."
-            dnf install -y \
-              git curl wget docker jq unzip \
-              python3 python3-pip \
-              ruby rubygems \
-              amazon-cloudwatch-agent
+            # Install base dependencies
+            apt-get install -y git curl wget jq unzip docker.io python3-pip ruby-full
             
             # Start Docker
-            echo "Starting Docker service..."
             systemctl start docker
             systemctl enable docker
-            usermod -aG docker ec2-user
-            
+            usermod -aG docker ubuntu
+
+            # Install SSM Agent (So you can connect via Console)
+            snap install amazon-ssm-agent --classic
+
             # Install AWS CLI v2
-            echo "Installing AWS CLI v2..."
-            curl -s "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
-            unzip -q awscliv2.zip
+            curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+            unzip awscliv2.zip
             ./aws/install
-            rm -rf aws awscliv2.zip
+
+            # Setup Runner Directory
+            mkdir -p /opt/actions-runner && cd /opt/actions-runner
             
-            # Install cfn-lint and cfn-nag
-            echo "Installing validation tools..."
-            pip3 install cfn-lint checkov --quiet
-            gem install cfn-nag --no-document
+            # Get GitHub Token from Secrets Manager
+            GITHUB_TOKEN=$(aws secretsmanager get-secret-value --secret-id ${GitHubTokenSecretArn} --region ${AWS::Region} --query SecretString --output text | jq -r .token)
             
-            # Install Docker Compose
-            echo "Installing Docker Compose..."
-            DOCKER_COMPOSE_VERSION=$(curl -s https://api.github.com/repos/docker/compose/releases/latest | jq -r .tag_name)
-            curl -sL "https://github.com/docker/compose/releases/download/${!DOCKER_COMPOSE_VERSION}/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
-            chmod +x /usr/local/bin/docker-compose
-            
-            # Create runner directory
-            echo "Setting up GitHub Actions runner..."
-            mkdir -p /opt/actions-runner
-            cd /opt/actions-runner
-            
-            # Get GitHub token from Secrets Manager
-            echo "Retrieving GitHub token..."
-            GITHUB_TOKEN=$(aws secretsmanager get-secret-value \
-              --secret-id ${GitHubTokenSecretArn} \
-              --region ${AWS::Region} \
-              --query SecretString \
-              --output text | jq -r .token)
-            
-            if [ -z "$GITHUB_TOKEN" ] || [ "$GITHUB_TOKEN" == "null" ]; then
-              echo "ERROR: Failed to retrieve GitHub token"
-              exit 1
-            fi
-            
-            # Download GitHub Actions runner
-            echo "Downloading GitHub Actions runner..."
-            RUNNER_VERSION=$(curl -s https://api.github.com/repos/actions/runner/releases/latest | jq -r .tag_name | sed 's/v//')
-            curl -sO -L https://github.com/actions/runner/releases/download/v${!RUNNER_VERSION}/actions-runner-linux-x64-${!RUNNER_VERSION}.tar.gz
-            tar xzf actions-runner-linux-x64-${!RUNNER_VERSION}.tar.gz
-            rm actions-runner-linux-x64-${!RUNNER_VERSION}.tar.gz
-            
-            # Get registration token
-            echo "Getting runner registration token..."
-            RUNNER_TOKEN=$(curl -s -X POST \
-              -H "Authorization: token $GITHUB_TOKEN" \
-              -H "Accept: application/vnd.github.v3+json" \
-              https://api.github.com/repos/${GitHubOrg}/${GitHubRepo}/actions/runners/registration-token | jq -r .token)
-            
-            if [ -z "$RUNNER_TOKEN" ] || [ "$RUNNER_TOKEN" == "null" ]; then
-              echo "ERROR: Failed to get registration token"
-              exit 1
-            fi
-            
-            # Configure runner
-            echo "Configuring runner..."
-            ./config.sh \
-              --url https://github.com/${GitHubOrg}/${GitHubRepo} \
-              --token $RUNNER_TOKEN \
-              --name "$(hostname)-$(date +%s)" \
-              --labels self-hosted,linux,x64,${ProjectName},aws \
-              --work _work \
-              --unattended \
-              --replace
-            
-            # Install as service
-            echo "Installing runner as service..."
-            ./svc.sh install ec2-user
+            # Download Runner
+            # RUNNER_VER=$(curl -s https://api.github.com/repos/actions/runner/releases/latest | jq -r .tag_name | sed 's/v//')
+            # curl -o actions-runner-linux-x64.tar.gz -L "https://github.com/actions/runner/releases/download/v$${!RUNNER_VER}/actions-runner-linux-x64-$${!RUNNER_VER}.tar.gz"
+            curl -o actions-runner-linux-x64-2.331.0.tar.gz -L https://github.com/actions/runner/releases/download/v2.331.0/actions-runner-linux-x64-2.331.0.tar.gz
+            echo "5fcc01bd546ba5c3f1291c2803658ebd3cedb3836489eda3be357d41bfcf28a7  actions-runner-linux-x64-2.331.0.tar.gz" | shasum -a 256 -c
+            # tar xzf ./actions-runner-linux-x64.tar.gz
+            tar xzf ./actions-runner-linux-x64-2.331.0.tar.gz
+
+            # Install Runner Dependencies (Ubuntu Specific fix)
+            ./bin/installdependencies.sh
+
+            # Get Registration Token
+            REG_TOKEN=$(curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" https://api.github.com/repos/${GitHubOrg}/${GitHubRepo}/actions/runners/registration-token | jq -r .token)
+
+            # Configure and Start
+            # sudo -u ubuntu ./config.sh --url https://github.com/${GitHubOrg}/${GitHubRepo} --token $REG_TOKEN --name "ubuntu-runner-$(hostname)" --unattended --replace
+            sudo -u ubuntu ./config.sh --url https://github.com/Vaibhav-Ahuja1/GITHUB-WORKFLOW-MLOPS-PROJECT --token A5NYVZOONUMU2HP35FEPUGDJN6LIY --name "ubuntu-runner-$(hostname)" --unattended --replace
+            ./svc.sh install ubuntu
             ./svc.sh start
+            echo "Setup Complete!"
+        # UserData:
+        #   Fn::Base64: !Sub |
+        #     #!/bin/bash
+        #     set -e
+        #     exec > >(tee /var/log/user-data.log)
+        #     exec 2>&1
             
-            # Configure CloudWatch agent
-            echo "Configuring CloudWatch agent..."
-            cat > /opt/aws/amazon-cloudwatch-agent/etc/config.json <<EOF
-            {
-              "logs": {
-                "logs_collected": {
-                  "files": {
-                    "collect_list": [
-                      {
-                        "file_path": "/opt/actions-runner/_diag/*.log",
-                        "log_group_name": "/aws/ec2/${ProjectName}-github-runner",
-                        "log_stream_name": "{instance_id}/runner",
-                        "timezone": "UTC"
-                      },
-                      {
-                        "file_path": "/var/log/user-data.log",
-                        "log_group_name": "/aws/ec2/${ProjectName}-github-runner",
-                        "log_stream_name": "{instance_id}/user-data",
-                        "timezone": "UTC"
-                      }
-                    ]
-                  }
-                }
-              },
-              "metrics": {
-                "namespace": "${ProjectName}/GitHubRunner",
-                "metrics_collected": {
-                  "disk": {
-                    "measurement": [
-                      {"name": "used_percent", "rename": "DiskUsedPercent"}
-                    ],
-                    "metrics_collection_interval": 60,
-                    "resources": ["*"]
-                  },
-                  "mem": {
-                    "measurement": [
-                      {"name": "mem_used_percent", "rename": "MemoryUsedPercent"}
-                    ],
-                    "metrics_collection_interval": 60
-                  },
-                  "cpu": {
-                    "measurement": [
-                      {"name": "cpu_usage_active", "rename": "CPUUsageActive"}
-                    ],
-                    "metrics_collection_interval": 60
-                  }
-                }
-              }
-            }
-            EOF
+        #     echo "===== Starting GitHub Runner Setup ====="
+        #     echo "Timestamp: $(date)"
             
-            # Start CloudWatch agent
-            echo "Starting CloudWatch agent..."
-            /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
-              -a fetch-config \
-              -m ec2 \
-              -s \
-              -c file:/opt/aws/amazon-cloudwatch-agent/etc/config.json
+        #     # Update system
+        #     echo "Updating system packages..."
+        #     dnf update -y
             
-            echo "===== GitHub Runner Setup Complete ====="
-            echo "Runner Status:"
-            systemctl status actions.runner --no-pager
+        #     # Install dependencies
+        #     echo "Installing dependencies..."
+        #     dnf install -y \
+        #       git curl wget docker jq unzip \
+        #       python3 python3-pip \
+        #       ruby rubygems \
+        #       amazon-cloudwatch-agent
             
-            echo "Setup completed at: $(date)"
+        #     # Start Docker
+        #     echo "Starting Docker service..."
+        #     systemctl start docker
+        #     systemctl enable docker
+        #     usermod -aG docker ec2-user
+            
+        #     # Install AWS CLI v2
+        #     echo "Installing AWS CLI v2..."
+        #     curl -s "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+        #     unzip -q awscliv2.zip
+        #     ./aws/install
+        #     rm -rf aws awscliv2.zip
+            
+        #     # Install cfn-lint and cfn-nag
+        #     echo "Installing validation tools..."
+        #     pip3 install cfn-lint checkov --quiet
+        #     gem install cfn-nag --no-document
+            
+        #     # Install Docker Compose
+        #     echo "Installing Docker Compose..."
+        #     DOCKER_COMPOSE_VERSION=$(curl -s https://api.github.com/repos/docker/compose/releases/latest | jq -r .tag_name)
+        #     curl -sL "https://github.com/docker/compose/releases/download/${!DOCKER_COMPOSE_VERSION}/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
+        #     chmod +x /usr/local/bin/docker-compose
+            
+        #     # Create runner directory
+        #     echo "Setting up GitHub Actions runner..."
+        #     mkdir -p /opt/actions-runner
+        #     cd /opt/actions-runner
+            
+        #     # Get GitHub token from Secrets Manager
+        #     echo "Retrieving GitHub token..."
+        #     GITHUB_TOKEN=$(aws secretsmanager get-secret-value \
+        #       --secret-id ${GitHubTokenSecretArn} \
+        #       --region ${AWS::Region} \
+        #       --query SecretString \
+        #       --output text | jq -r .token)
+            
+        #     if [ -z "$GITHUB_TOKEN" ] || [ "$GITHUB_TOKEN" == "null" ]; then
+        #       echo "ERROR: Failed to retrieve GitHub token"
+        #       exit 1
+        #     fi
+            
+        #     # Download GitHub Actions runner
+        #     echo "Downloading GitHub Actions runner..."
+        #     RUNNER_VERSION=$(curl -s https://api.github.com/repos/actions/runner/releases/latest | jq -r .tag_name | sed 's/v//')
+        #     curl -sO -L https://github.com/actions/runner/releases/download/v${!RUNNER_VERSION}/actions-runner-linux-x64-${!RUNNER_VERSION}.tar.gz
+        #     tar xzf actions-runner-linux-x64-${!RUNNER_VERSION}.tar.gz
+        #     rm actions-runner-linux-x64-${!RUNNER_VERSION}.tar.gz
+            
+        #     # Get registration token
+        #     echo "Getting runner registration token..."
+        #     RUNNER_TOKEN=$(curl -s -X POST \
+        #       -H "Authorization: token $GITHUB_TOKEN" \
+        #       -H "Accept: application/vnd.github.v3+json" \
+        #       https://api.github.com/repos/${GitHubOrg}/${GitHubRepo}/actions/runners/registration-token | jq -r .token)
+            
+        #     if [ -z "$RUNNER_TOKEN" ] || [ "$RUNNER_TOKEN" == "null" ]; then
+        #       echo "ERROR: Failed to get registration token"
+        #       exit 1
+        #     fi
+            
+        #     # Configure runner
+        #     echo "Configuring runner..."
+        #     ./config.sh \
+        #       --url https://github.com/${GitHubOrg}/${GitHubRepo} \
+        #       --token $RUNNER_TOKEN \
+        #       --name "$(hostname)-$(date +%s)" \
+        #       --labels self-hosted,linux,x64,${ProjectName},aws \
+        #       --work _work \
+        #       --unattended \
+        #       --replace
+            
+        #     # Install as service
+        #     echo "Installing runner as service..."
+        #     ./svc.sh install ec2-user
+        #     ./svc.sh start
+            
+        #     # Configure CloudWatch agent
+        #     echo "Configuring CloudWatch agent..."
+        #     cat > /opt/aws/amazon-cloudwatch-agent/etc/config.json <<EOF
+        #     {
+        #       "logs": {
+        #         "logs_collected": {
+        #           "files": {
+        #             "collect_list": [
+        #               {
+        #                 "file_path": "/opt/actions-runner/_diag/*.log",
+        #                 "log_group_name": "/aws/ec2/${ProjectName}-github-runner",
+        #                 "log_stream_name": "{instance_id}/runner",
+        #                 "timezone": "UTC"
+        #               },
+        #               {
+        #                 "file_path": "/var/log/user-data.log",
+        #                 "log_group_name": "/aws/ec2/${ProjectName}-github-runner",
+        #                 "log_stream_name": "{instance_id}/user-data",
+        #                 "timezone": "UTC"
+        #               }
+        #             ]
+        #           }
+        #         }
+        #       },
+        #       "metrics": {
+        #         "namespace": "${ProjectName}/GitHubRunner",
+        #         "metrics_collected": {
+        #           "disk": {
+        #             "measurement": [
+        #               {"name": "used_percent", "rename": "DiskUsedPercent"}
+        #             ],
+        #             "metrics_collection_interval": 60,
+        #             "resources": ["*"]
+        #           },
+        #           "mem": {
+        #             "measurement": [
+        #               {"name": "mem_used_percent", "rename": "MemoryUsedPercent"}
+        #             ],
+        #             "metrics_collection_interval": 60
+        #           },
+        #           "cpu": {
+        #             "measurement": [
+        #               {"name": "cpu_usage_active", "rename": "CPUUsageActive"}
+        #             ],
+        #             "metrics_collection_interval": 60
+        #           }
+        #         }
+        #       }
+        #     }
+        #     EOF
+            
+        #     # Start CloudWatch agent
+        #     echo "Starting CloudWatch agent..."
+        #     /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+        #       -a fetch-config \
+        #       -m ec2 \
+        #       -s \
+        #       -c file:/opt/aws/amazon-cloudwatch-agent/etc/config.json
+            
+        #     echo "===== GitHub Runner Setup Complete ====="
+        #     echo "Runner Status:"
+        #     systemctl status actions.runner --no-pager
+            
+        #     echo "Setup completed at: $(date)"
 
   # Auto Scaling Group
   RunnerAutoScalingGroup:

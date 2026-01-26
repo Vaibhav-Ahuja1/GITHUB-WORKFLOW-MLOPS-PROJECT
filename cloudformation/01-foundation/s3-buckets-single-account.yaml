@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: 'S3 buckets for ML artifacts with encryption and lifecycle policies'
+Description: S3 buckets for ML artifacts with encryption and lifecycle policies
 
 Parameters:
   ProjectName:
@@ -12,7 +12,7 @@ Resources:
   BucketEncryptionKey:
     Type: AWS::KMS::Key
     Properties:
-      Description: !Sub '${ProjectName} S3 bucket encryption key'
+      Description: !Sub ${ProjectName} S3 bucket encryption key
       EnableKeyRotation: true
       KeyPolicy:
         Version: '2012-10-17'
@@ -20,42 +20,42 @@ Resources:
           - Sid: Enable IAM User Permissions
             Effect: Allow
             Principal:
-              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
-            Action: 'kms:*'
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
             Resource: '*'
           - Sid: Allow S3 to use key
             Effect: Allow
             Principal:
               Service: s3.amazonaws.com
             Action:
-              - 'kms:Decrypt'
-              - 'kms:GenerateDataKey'
+              - kms:Decrypt
+              - kms:GenerateDataKey
             Resource: '*'
           - Sid: Allow CloudFormation to use key
             Effect: Allow
             Principal:
               Service: cloudformation.amazonaws.com
             Action:
-              - 'kms:Decrypt'
-              - 'kms:DescribeKey'
+              - kms:Decrypt
+              - kms:DescribeKey
             Resource: '*'
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-s3-kms-key'
+          Value: !Sub ${ProjectName}-s3-kms-key
         - Key: ManagedBy
           Value: CloudFormation
 
   BucketEncryptionKeyAlias:
     Type: AWS::KMS::Alias
     Properties:
-      AliasName: !Sub 'alias/${ProjectName}-s3'
+      AliasName: !Sub alias/${ProjectName}-s3
       TargetKeyId: !Ref BucketEncryptionKey
 
   # CloudFormation Templates Bucket
   TemplatesBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Sub '${ProjectName}-cfn-templates-${AWS::AccountId}'
+      BucketName: !Sub ${ProjectName}-cfn-templates-${AWS::AccountId}
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -73,18 +73,18 @@ Resources:
         Rules:
           - Id: DeleteOldVersions
             Status: Enabled
-            NoncurrentVersionExpirationInDays: 30
+            NoncurrentVersionExpirationInDays: 60
           - Id: TransitionOldVersions
             Status: Enabled
             NoncurrentVersionTransitions:
-              - TransitionInDays: 7
+              - TransitionInDays: 30
                 StorageClass: STANDARD_IA
       LoggingConfiguration:
         DestinationBucketName: !Ref LogsBucket
         LogFilePrefix: cfn-templates/
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-cfn-templates'
+          Value: !Sub ${ProjectName}-cfn-templates
         - Key: Project
           Value: !Ref ProjectName
         - Key: Purpose
@@ -96,7 +96,7 @@ Resources:
   ArtifactsBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Sub '${ProjectName}-artifacts-${AWS::AccountId}'
+      BucketName: !Sub ${ProjectName}-artifacts-${AWS::AccountId}
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -116,14 +116,14 @@ Resources:
             Status: Enabled
             Prefix: dev/
             Transitions:
-              - TransitionInDays: 7
+              - TransitionInDays: 30
                 StorageClass: STANDARD_IA
-            ExpirationInDays: 30
+            ExpirationInDays: 60
           - Id: TransitionStagingToIA
             Status: Enabled
             Prefix: staging/
             Transitions:
-              - TransitionInDays: 14
+              - TransitionInDays: 30
                 StorageClass: STANDARD_IA
             ExpirationInDays: 60
           - Id: TransitionProdToIA
@@ -140,7 +140,7 @@ Resources:
         LogFilePrefix: artifacts/
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-artifacts'
+          Value: !Sub ${ProjectName}-artifacts
         - Key: Project
           Value: !Ref ProjectName
         - Key: Purpose
@@ -152,7 +152,7 @@ Resources:
   ModelsBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Sub '${ProjectName}-models-${AWS::AccountId}'
+      BucketName: !Sub ${ProjectName}-models-${AWS::AccountId}
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -178,7 +178,7 @@ Resources:
         LogFilePrefix: models/
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-models'
+          Value: !Sub ${ProjectName}-models
         - Key: Project
           Value: !Ref ProjectName
         - Key: Purpose
@@ -190,7 +190,7 @@ Resources:
   DataBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Sub '${ProjectName}-data-${AWS::AccountId}'
+      BucketName: !Sub ${ProjectName}-data-${AWS::AccountId}
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -225,7 +225,7 @@ Resources:
         LogFilePrefix: data/
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-data'
+          Value: !Sub ${ProjectName}-data
         - Key: Project
           Value: !Ref ProjectName
         - Key: Purpose
@@ -237,7 +237,7 @@ Resources:
   LogsBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Sub '${ProjectName}-logs-${AWS::AccountId}'
+      BucketName: !Sub ${ProjectName}-logs-${AWS::AccountId}
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -262,7 +262,7 @@ Resources:
           - ObjectOwnership: BucketOwnerPreferred
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-logs'
+          Value: !Sub ${ProjectName}-logs
         - Key: Project
           Value: !Ref ProjectName
         - Key: Purpose
@@ -283,21 +283,21 @@ Resources:
             Principal:
               Service: cloudformation.amazonaws.com
             Action:
-              - 's3:GetObject'
-              - 's3:ListBucket'
+              - s3:GetObject
+              - s3:ListBucket
             Resource:
               - !GetAtt TemplatesBucket.Arn
-              - !Sub '${TemplatesBucket.Arn}/*'
+              - !Sub ${TemplatesBucket.Arn}/*
           - Sid: DenyInsecureTransport
             Effect: Deny
             Principal: '*'
-            Action: 's3:*'
+            Action: s3:*
             Resource:
               - !GetAtt TemplatesBucket.Arn
-              - !Sub '${TemplatesBucket.Arn}/*'
+              - !Sub ${TemplatesBucket.Arn}/*
             Condition:
               Bool:
-                'aws:SecureTransport': 'false'
+                aws:SecureTransport: 'false'
 
   # Bucket Policy for Artifacts
   ArtifactsBucketPolicy:
@@ -310,21 +310,21 @@ Resources:
           - Sid: DenyInsecureTransport
             Effect: Deny
             Principal: '*'
-            Action: 's3:*'
+            Action: s3:*
             Resource:
               - !GetAtt ArtifactsBucket.Arn
-              - !Sub '${ArtifactsBucket.Arn}/*'
+              - !Sub ${ArtifactsBucket.Arn}/*
             Condition:
               Bool:
-                'aws:SecureTransport': 'false'
+                aws:SecureTransport: 'false'
           - Sid: EnforceEncryption
             Effect: Deny
             Principal: '*'
-            Action: 's3:PutObject'
-            Resource: !Sub '${ArtifactsBucket.Arn}/*'
+            Action: s3:PutObject
+            Resource: !Sub ${ArtifactsBucket.Arn}/*
             Condition:
               StringNotEquals:
-                's3:x-amz-server-side-encryption': 'aws:kms'
+                s3:x-amz-server-side-encryption: aws:kms
 
   # Bucket Policy for Models
   ModelsBucketPolicy:
@@ -337,13 +337,13 @@ Resources:
           - Sid: DenyInsecureTransport
             Effect: Deny
             Principal: '*'
-            Action: 's3:*'
+            Action: s3:*
             Resource:
               - !GetAtt ModelsBucket.Arn
-              - !Sub '${ModelsBucket.Arn}/*'
+              - !Sub ${ModelsBucket.Arn}/*
             Condition:
               Bool:
-                'aws:SecureTransport': 'false'
+                aws:SecureTransport: 'false'
 
   # Bucket Policy for Data Lake
   DataBucketPolicy:
@@ -356,53 +356,53 @@ Resources:
           - Sid: DenyInsecureTransport
             Effect: Deny
             Principal: '*'
-            Action: 's3:*'
+            Action: s3:*
             Resource:
               - !GetAtt DataBucket.Arn
-              - !Sub '${DataBucket.Arn}/*'
+              - !Sub ${DataBucket.Arn}/*
             Condition:
               Bool:
-                'aws:SecureTransport': 'false'
+                aws:SecureTransport: 'false'
 
 Outputs:
   TemplatesBucketName:
     Description: CloudFormation templates bucket
     Value: !Ref TemplatesBucket
     Export:
-      Name: !Sub '${ProjectName}-cfn-templates-bucket'
+      Name: !Sub ${ProjectName}-cfn-templates-bucket
 
   ArtifactsBucketName:
     Description: Build artifacts bucket
     Value: !Ref ArtifactsBucket
     Export:
-      Name: !Sub '${ProjectName}-artifacts-bucket'
+      Name: !Sub ${ProjectName}-artifacts-bucket
 
   ModelsBucketName:
     Description: Model artifacts bucket
     Value: !Ref ModelsBucket
     Export:
-      Name: !Sub '${ProjectName}-models-bucket'
+      Name: !Sub ${ProjectName}-models-bucket
 
   DataBucketName:
     Description: Data lake bucket
     Value: !Ref DataBucket
     Export:
-      Name: !Sub '${ProjectName}-data-bucket'
+      Name: !Sub ${ProjectName}-data-bucket
 
   LogsBucketName:
     Description: Access logs bucket
     Value: !Ref LogsBucket
     Export:
-      Name: !Sub '${ProjectName}-logs-bucket'
+      Name: !Sub ${ProjectName}-logs-bucket
 
   KMSKeyId:
     Description: KMS Key ID for bucket encryption
     Value: !Ref BucketEncryptionKey
     Export:
-      Name: !Sub '${ProjectName}-s3-kms-key-id'
+      Name: !Sub ${ProjectName}-s3-kms-key-id
 
   KMSKeyArn:
     Description: KMS Key ARN for bucket encryption
     Value: !GetAtt BucketEncryptionKey.Arn
     Export:
-      Name: !Sub '${ProjectName}-s3-kms-key-arn'
+      Name: !Sub ${ProjectName}-s3-kms-key-arn

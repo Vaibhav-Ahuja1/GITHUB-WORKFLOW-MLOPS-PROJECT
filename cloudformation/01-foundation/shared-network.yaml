@@ -1,37 +1,347 @@
+# AWSTemplateFormatVersion: '2010-09-09'
+# Description: 'Shared networking infrastructure - Single NAT Gateway for cost optimization'
+
+# Parameters:
+#   ProjectName:
+#     Type: String
+#     Default: mlops
+#     Description: Project name for resource naming
+#     AllowedPattern: '^[a-z0-9-]+$'
+#     ConstraintDescription: Must contain only lowercase letters, numbers, and hyphens
+
+# Resources:
+#   # Shared VPC for NAT Gateway
+#   SharedVPC:
+#     Type: AWS::EC2::VPC
+#     Properties:
+#       CidrBlock: 10.100.0.0/16
+#       EnableDnsHostnames: true
+#       EnableDnsSupport: true
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-shared-vpc'
+#         - Key: Purpose
+#           Value: Shared-NAT-Gateway
+#         - Key: ManagedBy
+#           Value: CloudFormation
+
+#   # Internet Gateway
+#   InternetGateway:
+#     Type: AWS::EC2::InternetGateway
+#     Properties:
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-shared-igw'
+
+#   AttachGateway:
+#     Type: AWS::EC2::VPCGatewayAttachment
+#     Properties:
+#       VpcId: !Ref SharedVPC
+#       InternetGatewayId: !Ref InternetGateway
+
+#   # Public Subnet for NAT Gateway
+#   PublicSubnet:
+#     Type: AWS::EC2::Subnet
+#     Properties:
+#       VpcId: !Ref SharedVPC
+#       CidrBlock: 10.100.1.0/24
+#       AvailabilityZone: !Select [0, !GetAZs '']
+#       MapPublicIpOnLaunch: true
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-shared-public-subnet'
+#         - Key: Type
+#           Value: Public
+
+#   # NAT Gateway with Elastic IP
+#   NatGatewayEIP:
+#     Type: AWS::EC2::EIP
+#     DependsOn: AttachGateway
+#     Properties:
+#       Domain: vpc
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-shared-nat-eip'
+
+#   NatGateway:
+#     Type: AWS::EC2::NatGateway
+#     Properties:
+#       AllocationId: !GetAtt NatGatewayEIP.AllocationId
+#       SubnetId: !Ref PublicSubnet
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-shared-nat-gateway'
+
+#   # Route Table for Public Subnet
+#   PublicRouteTable:
+#     Type: AWS::EC2::RouteTable
+#     Properties:
+#       VpcId: !Ref SharedVPC
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-shared-public-rt'
+
+#   PublicRoute:
+#     Type: AWS::EC2::Route
+#     DependsOn: AttachGateway
+#     Properties:
+#       RouteTableId: !Ref PublicRouteTable
+#       DestinationCidrBlock: 0.0.0.0/0
+#       GatewayId: !Ref InternetGateway
+
+#   PublicSubnetRouteTableAssociation:
+#     Type: AWS::EC2::SubnetRouteTableAssociation
+#     Properties:
+#       SubnetId: !Ref PublicSubnet
+#       RouteTableId: !Ref PublicRouteTable
+
+#   # # S3 VPC Endpoint (Gateway) - Free, reduces NAT costs
+#   # S3Endpoint:
+#   #   Type: AWS::EC2::VPCEndpoint
+#   #   Properties:
+#   #     VpcId: !Ref SharedVPC
+#   #     ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+#   #     RouteTableIds:
+#   #       - !Ref PublicRouteTable
+#   #     VpcEndpointType: Gateway
+
+#   # VPC Flow Logs
+#   VPCFlowLogsRole:
+#     Type: AWS::IAM::Role
+#     Properties:
+#       AssumeRolePolicyDocument:
+#         Version: '2012-10-17'
+#         Statement:
+#           - Effect: Allow
+#             Principal:
+#               Service: vpc-flow-logs.amazonaws.com
+#             Action: sts:AssumeRole
+#       Policies:
+#         - PolicyName: CloudWatchLogPolicy
+#           PolicyDocument:
+#             Version: '2012-10-17'
+#             Statement:
+#               - Effect: Allow
+#                 Action:
+#                   - logs:CreateLogGroup
+#                   - logs:CreateLogStream
+#                   - logs:PutLogEvents
+#                   - logs:DescribeLogGroups
+#                   - logs:DescribeLogStreams
+#                 Resource: !GetAtt VPCFlowLogsLogGroup.Arn
+
+#   VPCFlowLogsLogGroup:
+#     Type: AWS::Logs::LogGroup
+#     Properties:
+#       LogGroupName: !Sub '/aws/vpc/flowlogs/${ProjectName}-shared'
+#       RetentionInDays: 7
+
+#   VPCFlowLog:
+#     Type: AWS::EC2::FlowLog
+#     Properties:
+#       ResourceType: VPC
+#       ResourceIds:
+#         - !Ref SharedVPC
+#       TrafficType: ALL
+#       LogDestinationType: cloud-watch-logs
+#       LogGroupName: !Ref VPCFlowLogsLogGroup
+#       DeliverLogsPermissionArn: !GetAtt VPCFlowLogsRole.Arn
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-shared-flow-logs'
+
+# Outputs:
+#   SharedVPCId:
+#     Description: Shared VPC ID
+#     Value: !Ref SharedVPC
+#     Export:
+#       Name: !Sub '${ProjectName}-shared-vpc-id'
+
+#   NatGatewayId:
+#     Description: NAT Gateway ID (shared by all environments)
+#     Value: !Ref NatGateway
+#     Export:
+#       Name: !Sub '${ProjectName}-nat-gateway-id'
+
+#   PublicSubnetId:
+#     Description: Public Subnet ID
+#     Value: !Ref PublicSubnet
+#     Export:
+#       Name: !Sub '${ProjectName}-shared-public-subnet-id'
+
+#   NatGatewayEIP:
+#     Description: NAT Gateway Elastic IP
+#     Value: !Ref NatGatewayEIP
+#     Export:
+#       Name: !Sub '${ProjectName}-nat-gateway-eip'
+
+#   VPCCidr:
+#     Description: Shared VPC CIDR block
+#     Value: !GetAtt SharedVPC.CidrBlock
+#     Export:
+#       Name: !Sub '${ProjectName}-shared-vpc-cidr'
+
+##
+# AWSTemplateFormatVersion: '2010-09-09'
+# Description: Shared networking infrastructure (foundation VPC only)
+
+# Parameters:
+#   ProjectName:
+#     Type: String
+#     Default: mlops
+#     AllowedPattern: ^[a-z0-9-]+$
+
+# Resources:
+
+#   SharedVPC:
+#     Type: AWS::EC2::VPC
+#     Properties:
+#       CidrBlock: 10.100.0.0/16
+#       EnableDnsSupport: true
+#       EnableDnsHostnames: true
+#       Tags:
+#         - Key: Name
+#           Value: !Sub ${ProjectName}-shared-vpc
+
+#   InternetGateway:
+#     Type: AWS::EC2::InternetGateway
+
+#   AttachGateway:
+#     Type: AWS::EC2::VPCGatewayAttachment
+#     Properties:
+#       VpcId: !Ref SharedVPC
+#       InternetGatewayId: !Ref InternetGateway
+
+#   PublicSubnet:
+#     Type: AWS::EC2::Subnet
+#     Properties:
+#       VpcId: !Ref SharedVPC
+#       CidrBlock: 10.100.1.0/24
+#       AvailabilityZone: !Select
+#         - 0
+#         - !GetAZs ''
+#       MapPublicIpOnLaunch: true
+
+#   NatGatewayEIP:
+#     Type: AWS::EC2::EIP
+#     DependsOn: AttachGateway
+#     Properties:
+#       Domain: vpc
+
+#   NatGateway:
+#     Type: AWS::EC2::NatGateway
+#     DependsOn: PublicSubnet
+#     Properties:
+#       AllocationId: !GetAtt NatGatewayEIP.AllocationId
+#       SubnetId: !Ref PublicSubnet
+
+#   PublicRouteTable:
+#     Type: AWS::EC2::RouteTable
+#     Properties:
+#       VpcId: !Ref SharedVPC
+
+#   PublicRoute:
+#     Type: AWS::EC2::Route
+#     DependsOn: AttachGateway
+#     Properties:
+#       RouteTableId: !Ref PublicRouteTable
+#       DestinationCidrBlock: 0.0.0.0/0
+#       GatewayId: !Ref InternetGateway
+
+#   PublicSubnetRouteTableAssociation:
+#     Type: AWS::EC2::SubnetRouteTableAssociation
+#     Properties:
+#       SubnetId: !Ref PublicSubnet
+#       RouteTableId: !Ref PublicRouteTable
+
+#   VPCFlowLogsRole:
+#     Type: AWS::IAM::Role
+#     Properties:
+#       AssumeRolePolicyDocument:
+#         Version: '2012-10-17'
+#         Statement:
+#           - Effect: Allow
+#             Principal:
+#               Service: vpc-flow-logs.amazonaws.com
+#             Action: sts:AssumeRole
+#       Policies:
+#         - PolicyName: FlowLogsPolicy
+#           PolicyDocument:
+#             Version: '2012-10-17'
+#             Statement:
+#               - Effect: Allow
+#                 Action:
+#                   - logs:*
+#                 Resource: '*'
+
+#   VPCFlowLogsLogGroup:
+#     Type: AWS::Logs::LogGroup
+#     Properties:
+#       RetentionInDays: 7
+
+#   # VPCFlowLog:
+#   #   Type: AWS::EC2::FlowLog
+#   #   Properties:
+#   #     ResourceType: VPC
+#   #     ResourceId: !Ref SharedVPC
+#   #     TrafficType: ALL
+#   #     LogGroupName: !Ref VPCFlowLogsLogGroup
+#   #     DeliverLogsPermissionArn: !GetAtt VPCFlowLogsRole.Arn
+
+#   VPCFlowLog:
+#     Type: AWS::EC2::FlowLog
+#     DependsOn:
+#       - VPCFlowLogsRole
+#       - VPCFlowLogsLogGroup
+#     Properties:
+#       ResourceType: VPC
+#       ResourceId: !Ref SharedVPC # ✅ MUST be singular
+#       TrafficType: ALL
+#       LogDestinationType: cloud-watch-logs
+#       LogGroupName: !Ref VPCFlowLogsLogGroup
+#       DeliverLogsPermissionArn: !GetAtt VPCFlowLogsRole.Arn
+#       Tags:
+#         - Key: Name
+#           Value: !Sub ${ProjectName}-shared-flow-logs
+
+# Outputs:
+#   SharedVPCId:
+#     Value: !Ref SharedVPC
+#     Export:
+#       Name: !Sub ${ProjectName}-shared-vpc-id
+
+#   PublicSubnetId:
+#     Value: !Ref PublicSubnet
+#     Export:
+#       Name: !Sub ${ProjectName}-shared-public-subnet-id
+
 AWSTemplateFormatVersion: '2010-09-09'
-Description: 'Shared networking infrastructure - Single NAT Gateway for cost optimization'
+Description: Shared networking infrastructure (foundation VPC only)
 
 Parameters:
   ProjectName:
     Type: String
     Default: mlops
-    Description: Project name for resource naming
-    AllowedPattern: '^[a-z0-9-]+$'
-    ConstraintDescription: Must contain only lowercase letters, numbers, and hyphens
+    AllowedPattern: ^[a-z0-9-]+$
 
 Resources:
-  # Shared VPC for NAT Gateway
+
   SharedVPC:
     Type: AWS::EC2::VPC
     Properties:
       CidrBlock: 10.100.0.0/16
-      EnableDnsHostnames: true
       EnableDnsSupport: true
+      EnableDnsHostnames: true
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-shared-vpc'
-        - Key: Purpose
-          Value: Shared-NAT-Gateway
-        - Key: ManagedBy
-          Value: CloudFormation
+          Value: !Sub ${ProjectName}-shared-vpc
 
-  # Internet Gateway
   InternetGateway:
     Type: AWS::EC2::InternetGateway
     Properties:
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-shared-igw'
+          Value: !Sub ${ProjectName}-igw
 
   AttachGateway:
     Type: AWS::EC2::VPCGatewayAttachment
@@ -39,47 +349,42 @@ Resources:
       VpcId: !Ref SharedVPC
       InternetGatewayId: !Ref InternetGateway
 
-  # Public Subnet for NAT Gateway
   PublicSubnet:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref SharedVPC
       CidrBlock: 10.100.1.0/24
-      AvailabilityZone: !Select [0, !GetAZs '']
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs ''
       MapPublicIpOnLaunch: true
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-shared-public-subnet'
-        - Key: Type
-          Value: Public
+          Value: !Sub ${ProjectName}-public-sn
 
-  # NAT Gateway with Elastic IP
   NatGatewayEIP:
     Type: AWS::EC2::EIP
     DependsOn: AttachGateway
     Properties:
       Domain: vpc
-      Tags:
-        - Key: Name
-          Value: !Sub '${ProjectName}-shared-nat-eip'
 
   NatGateway:
     Type: AWS::EC2::NatGateway
+    DependsOn: PublicSubnet
     Properties:
       AllocationId: !GetAtt NatGatewayEIP.AllocationId
       SubnetId: !Ref PublicSubnet
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-shared-nat-gateway'
+          Value: !Sub ${ProjectName}-nat
 
-  # Route Table for Public Subnet
   PublicRouteTable:
     Type: AWS::EC2::RouteTable
     Properties:
       VpcId: !Ref SharedVPC
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-shared-public-rt'
+          Value: !Sub ${ProjectName}-public-rt
 
   PublicRoute:
     Type: AWS::EC2::Route
@@ -95,17 +400,6 @@ Resources:
       SubnetId: !Ref PublicSubnet
       RouteTableId: !Ref PublicRouteTable
 
-  # S3 VPC Endpoint (Gateway) - Free, reduces NAT costs
-  S3Endpoint:
-    Type: AWS::EC2::VPCEndpoint
-    Properties:
-      VpcId: !Ref SharedVPC
-      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
-      RouteTableIds:
-        - !Ref PublicRouteTable
-      VpcEndpointType: Gateway
-
-  # VPC Flow Logs
   VPCFlowLogsRole:
     Type: AWS::IAM::Role
     Properties:
@@ -117,13 +411,12 @@ Resources:
               Service: vpc-flow-logs.amazonaws.com
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: CloudWatchLogPolicy
+        - PolicyName: FlowLogsPolicy
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
                 Action:
-                  - logs:CreateLogGroup
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                   - logs:DescribeLogGroups
@@ -133,50 +426,30 @@ Resources:
   VPCFlowLogsLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: !Sub '/aws/vpc/flowlogs/${ProjectName}-shared'
+      LogGroupName: !Sub /aws/vpc-flow-logs/${ProjectName}
       RetentionInDays: 7
 
+  # Fixed Indentation here
   VPCFlowLog:
     Type: AWS::EC2::FlowLog
     Properties:
       ResourceType: VPC
-      ResourceIds:
-        - !Ref SharedVPC
+      ResourceId: !Ref SharedVPC
       TrafficType: ALL
       LogDestinationType: cloud-watch-logs
       LogGroupName: !Ref VPCFlowLogsLogGroup
       DeliverLogsPermissionArn: !GetAtt VPCFlowLogsRole.Arn
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-shared-flow-logs'
+          Value: !Sub ${ProjectName}-shared-flow-logs
 
 Outputs:
   SharedVPCId:
-    Description: Shared VPC ID
     Value: !Ref SharedVPC
     Export:
-      Name: !Sub '${ProjectName}-shared-vpc-id'
-
-  NatGatewayId:
-    Description: NAT Gateway ID (shared by all environments)
-    Value: !Ref NatGateway
-    Export:
-      Name: !Sub '${ProjectName}-nat-gateway-id'
+      Name: !Sub ${ProjectName}-shared-vpc-id
 
   PublicSubnetId:
-    Description: Public Subnet ID
     Value: !Ref PublicSubnet
     Export:
-      Name: !Sub '${ProjectName}-shared-public-subnet-id'
-
-  NatGatewayEIP:
-    Description: NAT Gateway Elastic IP
-    Value: !Ref NatGatewayEIP
-    Export:
-      Name: !Sub '${ProjectName}-nat-gateway-eip'
-
-  VPCCidr:
-    Description: Shared VPC CIDR block
-    Value: !GetAtt SharedVPC.CidrBlock
-    Export:
-      Name: !Sub '${ProjectName}-shared-vpc-cidr'
+      Name: !Sub ${ProjectName}-shared-public-subnet-id

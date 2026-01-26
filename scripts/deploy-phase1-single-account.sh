@@ -247,147 +247,147 @@ else
     exit 1
 fi
 
-# Step 5: Store GitHub Token
-echo ""
-echo -e "${BLUE}=== Step 5/6: GitHub Token Setup ===${NC}"
+# # Step 5: Store GitHub Token
+# echo ""
+# echo -e "${BLUE}=== Step 5/6: GitHub Token Setup ===${NC}"
 
-# Check if secret already exists
-if aws secretsmanager describe-secret \
-    --secret-id ${PROJECT_NAME}/github-runner-token \
-    --region $AWS_REGION &>/dev/null; then
+# # Check if secret already exists
+# if aws secretsmanager describe-secret \
+#     --secret-id ${PROJECT_NAME}/github-runner-token \
+#     --region $AWS_REGION &>/dev/null; then
     
-    echo -e "${YELLOW}GitHub token secret already exists${NC}"
-    GITHUB_TOKEN_SECRET_ARN=$(aws secretsmanager describe-secret \
-        --secret-id ${PROJECT_NAME}/github-runner-token \
-        --region $AWS_REGION \
-        --query ARN --output text)
-    echo "Secret ARN: $GITHUB_TOKEN_SECRET_ARN"
-else
-    echo -e "${YELLOW}GitHub token not found. Setting up...${NC}"
-    echo ""
-    echo "To create a GitHub Personal Access Token:"
-    echo "1. Go to: GitHub → Settings → Developer settings → Personal access tokens"
-    echo "2. Click 'Generate new token' (Fine-grained or Classic)"
-    echo "3. Required permissions:"
-    echo "   - repo (Full control)"
-    echo "   - admin:org (if using organization runners)"
-    echo "4. Copy the token"
-    echo ""
-    echo -e "${BLUE}Enter your GitHub Personal Access Token:${NC}"
-    read -s GITHUB_TOKEN
-    echo ""
+#     echo -e "${YELLOW}GitHub token secret already exists${NC}"
+#     GITHUB_TOKEN_SECRET_ARN=$(aws secretsmanager describe-secret \
+#         --secret-id ${PROJECT_NAME}/github-runner-token \
+#         --region $AWS_REGION \
+#         --query ARN --output text)
+#     echo "Secret ARN: $GITHUB_TOKEN_SECRET_ARN"
+# else
+#     echo -e "${YELLOW}GitHub token not found. Setting up...${NC}"
+#     echo ""
+#     echo "To create a GitHub Personal Access Token:"
+#     echo "1. Go to: GitHub → Settings → Developer settings → Personal access tokens"
+#     echo "2. Click 'Generate new token' (Fine-grained or Classic)"
+#     echo "3. Required permissions:"
+#     echo "   - repo (Full control)"
+#     echo "   - admin:org (if using organization runners)"
+#     echo "4. Copy the token"
+#     echo ""
+#     echo -e "${BLUE}Enter your GitHub Personal Access Token:${NC}"
+#     read -s GITHUB_TOKEN
+#     echo ""
     
-    if [ -z "$GITHUB_TOKEN" ]; then
-        echo -e "${YELLOW}⚠ No token provided. Skipping GitHub runner deployment.${NC}"
-        echo "  You can deploy the runner later using:"
-        echo "  ./setup-github-token.sh"
-        SKIP_RUNNER=true
-    else
-        echo "Storing token in Secrets Manager..."
-        GITHUB_TOKEN_SECRET_ARN=$(aws secretsmanager create-secret \
-            --name ${PROJECT_NAME}/github-runner-token \
-            --description "GitHub Personal Access Token for self-hosted runners" \
-            --secret-string "{\"token\":\"$GITHUB_TOKEN\"}" \
-            --region $AWS_REGION \
-            --query ARN \
-            --output text)
+#     if [ -z "$GITHUB_TOKEN" ]; then
+#         echo -e "${YELLOW}⚠ No token provided. Skipping GitHub runner deployment.${NC}"
+#         echo "  You can deploy the runner later using:"
+#         echo "  ./setup-github-token.sh"
+#         SKIP_RUNNER=true
+#     else
+#         echo "Storing token in Secrets Manager..."
+#         GITHUB_TOKEN_SECRET_ARN=$(aws secretsmanager create-secret \
+#             --name ${PROJECT_NAME}/github-runner-token \
+#             --description "GitHub Personal Access Token for self-hosted runners" \
+#             --secret-string "{\"token\":\"$GITHUB_TOKEN\"}" \
+#             --region $AWS_REGION \
+#             --query ARN \
+#             --output text)
         
-        echo -e "${GREEN}✓ Token stored securely${NC}"
-        echo "Secret ARN: $GITHUB_TOKEN_SECRET_ARN"
-    fi
-fi
+#         echo -e "${GREEN}✓ Token stored securely${NC}"
+#         echo "Secret ARN: $GITHUB_TOKEN_SECRET_ARN"
+#     fi
+# fi
 
-# Save secret ARN
-echo "export GITHUB_TOKEN_SECRET_ARN=$GITHUB_TOKEN_SECRET_ARN" >> "$SCRIPT_DIR/account-config.env"
+# # Save secret ARN
+# echo "export GITHUB_TOKEN_SECRET_ARN=$GITHUB_TOKEN_SECRET_ARN" >> "$SCRIPT_DIR/account-config.env"
 
-# Step 6: Deploy GitHub Runner
-if [ "$SKIP_RUNNER" != "true" ]; then
-    echo ""
-    echo -e "${BLUE}=== Step 6/6: Deploying GitHub Runner ===${NC}"
-    echo "Setting up self-hosted GitHub Actions runner..."
-    echo "Estimated time: 10-15 minutes"
-    echo ""
+# # Step 6: Deploy GitHub Runner
+# if [ "$SKIP_RUNNER" != "true" ]; then
+#     echo ""
+#     echo -e "${BLUE}=== Step 6/6: Deploying GitHub Runner ===${NC}"
+#     echo "Setting up self-hosted GitHub Actions runner..."
+#     echo "Estimated time: 10-15 minutes"
+#     echo ""
     
-    echo -e "${BLUE}Enter your GitHub organization/username:${NC}"
-    read -r GITHUB_ORG
+#     echo -e "${BLUE}Enter your GitHub organization/username:${NC}"
+#     read -r GITHUB_ORG
     
-    echo -e "${BLUE}Enter your repository name:${NC}"
-    read -r GITHUB_REPO
+#     echo -e "${BLUE}Enter your repository name:${NC}"
+#     read -r GITHUB_REPO
     
-    echo ""
-    echo -e "${BLUE}Use Spot Instances? (Recommended - 70% cheaper) [Y/n]:${NC}"
-    read -r USE_SPOT
-    USE_SPOT_VALUE="true"
-    if [ "$USE_SPOT" = "n" ] || [ "$USE_SPOT" = "N" ]; then
-        USE_SPOT_VALUE="false"
-    fi
+#     echo ""
+#     echo -e "${BLUE}Use Spot Instances? (Recommended - 70% cheaper) [Y/n]:${NC}"
+#     read -r USE_SPOT
+#     USE_SPOT_VALUE="true"
+#     if [ "$USE_SPOT" = "n" ] || [ "$USE_SPOT" = "N" ]; then
+#         USE_SPOT_VALUE="false"
+#     fi
     
-    echo ""
-    echo -e "${BLUE}Instance Type [t3.small/t3.medium/t3.large] (default: t3.medium):${NC}"
-    read -r INSTANCE_TYPE
-    INSTANCE_TYPE=${INSTANCE_TYPE:-t3.medium}
+#     echo ""
+#     echo -e "${BLUE}Instance Type [t3.small/t3.medium/t3.medium] (default: t3.medium):${NC}"
+#     read -r INSTANCE_TYPE
+#     INSTANCE_TYPE=${INSTANCE_TYPE:-t3.medium}
     
-    echo ""
-    echo "Deploying GitHub runner with:"
-    echo "  - GitHub Org/User: $GITHUB_ORG"
-    echo "  - Repository: $GITHUB_REPO"
-    echo "  - Instance Type: $INSTANCE_TYPE"
-    echo "  - Spot Instance: $USE_SPOT_VALUE"
-    echo ""
+#     echo ""
+#     echo "Deploying GitHub runner with:"
+#     echo "  - GitHub Org/User: $GITHUB_ORG"
+#     echo "  - Repository: $GITHUB_REPO"
+#     echo "  - Instance Type: $INSTANCE_TYPE"
+#     echo "  - Spot Instance: $USE_SPOT_VALUE"
+#     echo ""
     
-    aws cloudformation deploy \
-        --template-file "$TEMPLATE_DIR/github-runner-single.yaml" \
-        --stack-name ${PROJECT_NAME}-github-runner \
-        --parameter-overrides \
-            ProjectName=$PROJECT_NAME \
-            GitHubOrg=$GITHUB_ORG \
-            GitHubRepo=$GITHUB_REPO \
-            GitHubTokenSecretArn=$GITHUB_TOKEN_SECRET_ARN \
-            InstanceType=$INSTANCE_TYPE \
-            UseSpotInstances=$USE_SPOT_VALUE \
-        --capabilities CAPABILITY_NAMED_IAM \
-        --no-fail-on-empty-changeset \
-        --region $AWS_REGION
+#     aws cloudformation deploy \
+#         --template-file "$TEMPLATE_DIR/github-runner-single.yaml" \
+#         --stack-name ${PROJECT_NAME}-github-runner \
+#         --parameter-overrides \
+#             ProjectName=$PROJECT_NAME \
+#             GitHubOrg=$GITHUB_ORG \
+#             GitHubRepo=$GITHUB_REPO \
+#             GitHubTokenSecretArn=$GITHUB_TOKEN_SECRET_ARN \
+#             InstanceType=$INSTANCE_TYPE \
+#             UseSpotInstances=$USE_SPOT_VALUE \
+#         --capabilities CAPABILITY_NAMED_IAM \
+#         --no-fail-on-empty-changeset \
+#         --region $AWS_REGION
     
-    if [ $? -eq 0 ]; then
-        echo -e "${GREEN}✓ GitHub runner deployed${NC}"
+#     if [ $? -eq 0 ]; then
+#         echo -e "${GREEN}✓ GitHub runner deployed${NC}"
         
-        # Save GitHub config
-        cat >> "$SCRIPT_DIR/account-config.env" << EOF
-export GITHUB_ORG=$GITHUB_ORG
-export GITHUB_REPO=$GITHUB_REPO
-export INSTANCE_TYPE=$INSTANCE_TYPE
-export USE_SPOT_INSTANCES=$USE_SPOT_VALUE
-EOF
+#         # Save GitHub config
+#         cat >> "$SCRIPT_DIR/account-config.env" << EOF
+# export GITHUB_ORG=$GITHUB_ORG
+# export GITHUB_REPO=$GITHUB_REPO
+# export INSTANCE_TYPE=$INSTANCE_TYPE
+# export USE_SPOT_INSTANCES=$USE_SPOT_VALUE
+# EOF
         
-        echo ""
-        echo "Waiting for runner to register with GitHub..."
-        echo "This may take 5-10 minutes..."
-        sleep 60
+#         echo ""
+#         echo "Waiting for runner to register with GitHub..."
+#         echo "This may take 5-10 minutes..."
+#         sleep 60
         
-        # Get instance ID
-        INSTANCE_ID=$(aws ec2 describe-instances \
-            --filters "Name=tag:Name,Values=${PROJECT_NAME}-github-runner" "Name=instance-state-name,Values=running" \
-            --query 'Reservations[0].Instances[0].InstanceId' \
-            --output text \
-            --region $AWS_REGION)
+#         # Get instance ID
+#         INSTANCE_ID=$(aws ec2 describe-instances \
+#             --filters "Name=tag:Name,Values=${PROJECT_NAME}-github-runner" "Name=instance-state-name,Values=running" \
+#             --query 'Reservations[0].Instances[0].InstanceId' \
+#             --output text \
+#             --region $AWS_REGION)
         
-        if [ "$INSTANCE_ID" != "None" ] && [ -n "$INSTANCE_ID" ]; then
-            echo "Runner Instance ID: $INSTANCE_ID"
-            echo ""
-            echo "To check runner status:"
-            echo "  aws ssm start-session --target $INSTANCE_ID"
-            echo "  sudo systemctl status actions.runner"
-        fi
-    else
-        echo -e "${RED}✗ GitHub runner deployment failed${NC}"
-        echo "  You can retry later using the CloudFormation template"
-    fi
-else
-    echo ""
-    echo -e "${YELLOW}⚠ Skipping GitHub runner deployment${NC}"
-    echo "  Deploy later using: ./setup-github-token.sh"
-fi
+#         if [ "$INSTANCE_ID" != "None" ] && [ -n "$INSTANCE_ID" ]; then
+#             echo "Runner Instance ID: $INSTANCE_ID"
+#             echo ""
+#             echo "To check runner status:"
+#             echo "  aws ssm start-session --target $INSTANCE_ID"
+#             echo "  sudo systemctl status actions.runner"
+#         fi
+#     else
+#         echo -e "${RED}✗ GitHub runner deployment failed${NC}"
+#         echo "  You can retry later using the CloudFormation template"
+#     fi
+# else
+#     echo ""
+#     echo -e "${YELLOW}⚠ Skipping GitHub runner deployment${NC}"
+#     echo "  Deploy later using: ./setup-github-token.sh"
+# fi
 
 # Deployment Summary
 echo ""

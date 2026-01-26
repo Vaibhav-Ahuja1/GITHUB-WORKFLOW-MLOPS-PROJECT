@@ -1,27 +1,385 @@
+# AWSTemplateFormatVersion: '2010-09-09'
+# Description: 'Environment-specific VPC with peering to shared VPC for NAT access'
+
+# Parameters:
+#   EnvironmentName:
+#     Type: String
+#     Description: Environment name
+#     AllowedValues:
+#       - dev
+#       - staging
+#       - prod
+
+#   VpcCIDR:
+#     Type: String
+#     Description: CIDR block for VPC
+#     Default: 10.0.0.0/16
+#     AllowedPattern: '^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$'
+
+#   ProjectName:
+#     Type: String
+#     Default: mlops
+
+# Resources:
+#   # Environment VPC
+#   VPC:
+#     Type: AWS::EC2::VPC
+#     Properties:
+#       CidrBlock: !Ref VpcCIDR
+#       EnableDnsHostnames: true
+#       EnableDnsSupport: true
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-${EnvironmentName}-vpc'
+#         - Key: Environment
+#           Value: !Ref EnvironmentName
+#         - Key: Project
+#           Value: !Ref ProjectName
+#         - Key: ManagedBy
+#           Value: CloudFormation
+
+#   # Private Subnet (where workloads run)
+#   PrivateSubnet1:
+#     Type: AWS::EC2::Subnet
+#     Properties:
+#       VpcId: !Ref VPC
+#       CidrBlock: !Select [0, !Cidr [!Ref VpcCIDR, 4, 8]]
+#       AvailabilityZone: !Select [0, !GetAZs '']
+#       MapPublicIpOnLaunch: false
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-${EnvironmentName}-private-subnet-1'
+#         - Key: Environment
+#           Value: !Ref EnvironmentName
+#         - Key: Type
+#           Value: Private
+
+#   PrivateSubnet2:
+#     Type: AWS::EC2::Subnet
+#     Properties:
+#       VpcId: !Ref VPC
+#       CidrBlock: !Select [1, !Cidr [!Ref VpcCIDR, 4, 8]]
+#       AvailabilityZone: !Select [1, !GetAZs '']
+#       MapPublicIpOnLaunch: false
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-${EnvironmentName}-private-subnet-2'
+#         - Key: Environment
+#           Value: !Ref EnvironmentName
+#         - Key: Type
+#           Value: Private
+
+#   # Route Table for Private Subnets
+#   PrivateRouteTable:
+#     Type: AWS::EC2::RouteTable
+#     Properties:
+#       VpcId: !Ref VPC
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-${EnvironmentName}-private-rt'
+#         - Key: Environment
+#           Value: !Ref EnvironmentName
+
+#   # VPC Peering to Shared VPC (for NAT Gateway access)
+#   VPCPeeringConnection:
+#     Type: AWS::EC2::VPCPeeringConnection
+#     Properties:
+#       VpcId: !Ref VPC
+#       PeerVpcId:
+#         Fn::ImportValue: !Sub '${ProjectName}-shared-vpc-id'
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-${EnvironmentName}-to-shared'
+#         - Key: Environment
+#           Value: !Ref EnvironmentName
+
+#   # Route to NAT Gateway via VPC Peering
+#   PrivateRouteToNAT:
+#     Type: AWS::EC2::Route
+#     DependsOn: VPCPeeringConnection
+#     Properties:
+#       RouteTableId: !Ref PrivateRouteTable
+#       DestinationCidrBlock: 0.0.0.0/0
+#       VpcPeeringConnectionId: !Ref VPCPeeringConnection
+
+#   # Add route in shared VPC back to this VPC
+#   RouteToSharedVPC:
+#     Type: AWS::EC2::Route
+#     DependsOn: VPCPeeringConnection
+#     Properties:
+#       RouteTableId:
+#         Fn::ImportValue: !Sub '${ProjectName}-shared-public-rt-id'
+#       DestinationCidrBlock: !Ref VpcCIDR
+#       VpcPeeringConnectionId: !Ref VPCPeeringConnection
+
+#   PrivateSubnet1RouteTableAssociation:
+#     Type: AWS::EC2::SubnetRouteTableAssociation
+#     Properties:
+#       SubnetId: !Ref PrivateSubnet1
+#       RouteTableId: !Ref PrivateRouteTable
+
+#   PrivateSubnet2RouteTableAssociation:
+#     Type: AWS::EC2::SubnetRouteTableAssociation
+#     Properties:
+#       SubnetId: !Ref PrivateSubnet2
+#       RouteTableId: !Ref PrivateRouteTable
+
+#   # Security Group for ML workloads
+#   WorkloadSecurityGroup:
+#     Type: AWS::EC2::SecurityGroup
+#     Properties:
+#       GroupName: !Sub '${ProjectName}-${EnvironmentName}-workload-sg'
+#       GroupDescription: Security group for ML workloads
+#       VpcId: !Ref VPC
+#       SecurityGroupEgress:
+#         - IpProtocol: tcp
+#           FromPort: 443
+#           ToPort: 443
+#           CidrIp: 0.0.0.0/0
+#           Description: HTTPS outbound
+#         - IpProtocol: tcp
+#           FromPort: 80
+#           ToPort: 80
+#           CidrIp: 0.0.0.0/0
+#           Description: HTTP outbound
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-${EnvironmentName}-workload-sg'
+#         - Key: Environment
+#           Value: !Ref EnvironmentName
+
+#   # Allow self-referencing for workload communication
+#   WorkloadSecurityGroupIngress:
+#     Type: AWS::EC2::SecurityGroupIngress
+#     Properties:
+#       GroupId: !Ref WorkloadSecurityGroup
+#       IpProtocol: -1
+#       SourceSecurityGroupId: !Ref WorkloadSecurityGroup
+#       Description: Allow all traffic within security group
+
+#   # VPC Endpoints for AWS services (cost savings)
+#   S3Endpoint:
+#     Type: AWS::EC2::VPCEndpoint
+#     Properties:
+#       VpcId: !Ref VPC
+#       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+#       RouteTableIds:
+#         - !Ref PrivateRouteTable
+#       VpcEndpointType: Gateway
+      
+#   # Security Group for VPC Endpoints
+#   VPCEndpointSecurityGroup:
+#     Type: AWS::EC2::SecurityGroup
+#     Properties:
+#       GroupName: !Sub '${ProjectName}-${EnvironmentName}-vpc-endpoint-sg'
+#       GroupDescription: Security group for VPC endpoints
+#       VpcId: !Ref VPC
+#       SecurityGroupIngress:
+#         - IpProtocol: tcp
+#           FromPort: 443
+#           ToPort: 443
+#           SourceSecurityGroupId: !Ref WorkloadSecurityGroup
+#           Description: HTTPS from workloads
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-${EnvironmentName}-vpc-endpoint-sg'
+#         - Key: Environment
+#           Value: !Ref EnvironmentName    
+
+#   # Interface endpoints for other services
+#   SageMakerAPIEndpoint:
+#     Type: AWS::EC2::VPCEndpoint
+#     Properties:
+#       VpcId: !Ref VPC
+#       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.sagemaker.api'
+#       VpcEndpointType: Interface
+#       PrivateDnsEnabled: true
+#       SubnetIds:
+#         - !Ref PrivateSubnet1
+#         - !Ref PrivateSubnet2
+#       SecurityGroupIds:
+#         - !Ref VPCEndpointSecurityGroup
+
+#   SageMakerRuntimeEndpoint:
+#     Type: AWS::EC2::VPCEndpoint
+#     Properties:
+#       VpcId: !Ref VPC
+#       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.sagemaker.runtime'
+#       VpcEndpointType: Interface
+#       PrivateDnsEnabled: true
+#       SubnetIds:
+#         - !Ref PrivateSubnet1
+#         - !Ref PrivateSubnet2
+#       SecurityGroupIds:
+#         - !Ref VPCEndpointSecurityGroup
+
+#   SecretsManagerEndpoint:
+#     Type: AWS::EC2::VPCEndpoint
+#     Properties:
+#       VpcId: !Ref VPC
+#       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.secretsmanager'
+#       VpcEndpointType: Interface
+#       PrivateDnsEnabled: true
+#       SubnetIds:
+#         - !Ref PrivateSubnet1
+#         - !Ref PrivateSubnet2
+#       SecurityGroupIds:
+#         - !Ref VPCEndpointSecurityGroup
+
+#   ECRAPIEndpoint:
+#     Type: AWS::EC2::VPCEndpoint
+#     Properties:
+#       VpcId: !Ref VPC
+#       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.api'
+#       VpcEndpointType: Interface
+#       PrivateDnsEnabled: true
+#       SubnetIds:
+#         - !Ref PrivateSubnet1
+#         - !Ref PrivateSubnet2
+#       SecurityGroupIds:
+#         - !Ref VPCEndpointSecurityGroup
+
+#   ECRDKREndpoint:
+#     Type: AWS::EC2::VPCEndpoint
+#     Properties:
+#       VpcId: !Ref VPC
+#       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.dkr'
+#       VpcEndpointType: Interface
+#       PrivateDnsEnabled: true
+#       SubnetIds:
+#         - !Ref PrivateSubnet1
+#         - !Ref PrivateSubnet2
+#       SecurityGroupIds:
+#         - !Ref VPCEndpointSecurityGroup
+
+#   # # Security Group for VPC Endpoints
+#   # VPCEndpointSecurityGroup:
+#   #   Type: AWS::EC2::SecurityGroup
+#   #   Properties:
+#   #     GroupName: !Sub '${ProjectName}-${EnvironmentName}-vpc-endpoint-sg'
+#   #     GroupDescription: Security group for VPC endpoints
+#   #     VpcId: !Ref VPC
+#   #     SecurityGroupIngress:
+#   #       - IpProtocol: tcp
+#   #         FromPort: 443
+#   #         ToPort: 443
+#   #         SourceSecurityGroupId: !Ref WorkloadSecurityGroup
+#   #         Description: HTTPS from workloads
+#   #     Tags:
+#   #       - Key: Name
+#   #         Value: !Sub '${ProjectName}-${EnvironmentName}-vpc-endpoint-sg'
+#   #       - Key: Environment
+#   #         Value: !Ref EnvironmentName
+
+#   # VPC Flow Logs
+#   VPCFlowLogsRole:
+#     Type: AWS::IAM::Role
+#     Properties:
+#       AssumeRolePolicyDocument:
+#         Version: '2012-10-17'
+#         Statement:
+#           - Effect: Allow
+#             Principal:
+#               Service: vpc-flow-logs.amazonaws.com
+#             Action: sts:AssumeRole
+#       Policies:
+#         - PolicyName: CloudWatchLogPolicy
+#           PolicyDocument:
+#             Version: '2012-10-17'
+#             Statement:
+#               - Effect: Allow
+#                 Action:
+#                   - logs:CreateLogGroup
+#                   - logs:CreateLogStream
+#                   - logs:PutLogEvents
+#                   - logs:DescribeLogGroups
+#                   - logs:DescribeLogStreams
+#                 Resource: !GetAtt VPCFlowLogsLogGroup.Arn
+
+#   VPCFlowLogsLogGroup:
+#     Type: AWS::Logs::LogGroup
+#     Properties:
+#       LogGroupName: !Sub '/aws/vpc/flowlogs/${ProjectName}-${EnvironmentName}'
+#       RetentionInDays: 7
+
+#   VPCFlowLog:
+#     Type: AWS::EC2::FlowLog
+#     Properties:
+#       ResourceType: VPC
+#       ResourceIds:
+#         - !Ref VPC
+#       TrafficType: ALL
+#       LogDestinationType: cloud-watch-logs
+#       LogGroupName: !Ref VPCFlowLogsLogGroup
+#       DeliverLogsPermissionArn: !GetAtt VPCFlowLogsRole.Arn
+#       Tags:
+#         - Key: Name
+#           Value: !Sub '${ProjectName}-${EnvironmentName}-flow-logs'
+
+# Outputs:
+#   VPCId:
+#     Description: VPC ID
+#     Value: !Ref VPC
+#     Export:
+#       Name: !Sub '${ProjectName}-${EnvironmentName}-vpc-id'
+
+#   PrivateSubnet1Id:
+#     Description: Private Subnet 1 ID
+#     Value: !Ref PrivateSubnet1
+#     Export:
+#       Name: !Sub '${ProjectName}-${EnvironmentName}-private-subnet-1-id'
+
+#   PrivateSubnet2Id:
+#     Description: Private Subnet 2 ID
+#     Value: !Ref PrivateSubnet2
+#     Export:
+#       Name: !Sub '${ProjectName}-${EnvironmentName}-private-subnet-2-id'
+
+#   WorkloadSecurityGroupId:
+#     Description: Security Group ID for workloads
+#     Value: !Ref WorkloadSecurityGroup
+#     Export:
+#       Name: !Sub '${ProjectName}-${EnvironmentName}-workload-sg-id'
+
+#   VPCPeeringConnectionId:
+#     Description: VPC Peering Connection ID
+#     Value: !Ref VPCPeeringConnection
+#     Export:
+#       Name: !Sub '${ProjectName}-${EnvironmentName}-peering-id'
+
+#   VPCCidr:
+#     Description: VPC CIDR block
+#     Value: !GetAtt VPC.CidrBlock
+#     Export:
+#       Name: !Sub '${ProjectName}-${EnvironmentName}-vpc-cidr'
+
+#   SharedPublicRouteTableId:
+#     Value: !Ref PublicRouteTable
+#     Export:
+#       Name: mlops-shared-public-rt-id
+
+
 AWSTemplateFormatVersion: '2010-09-09'
-Description: 'Environment-specific VPC with peering to shared VPC for NAT access'
+Description: 'Environment VPC with private subnets, NAT Gateway, and VPC endpoints'
 
 Parameters:
   EnvironmentName:
     Type: String
-    Description: Environment name
-    AllowedValues:
-      - dev
-      - staging
-      - prod
-
-  VpcCIDR:
-    Type: String
-    Description: CIDR block for VPC
-    Default: 10.0.0.0/16
-    AllowedPattern: '^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$'
+    AllowedValues: [dev, staging, prod]
 
   ProjectName:
     Type: String
     Default: mlops
 
+  VpcCIDR:
+    Type: String
+    Default: 10.0.0.0/16
+
 Resources:
-  # Environment VPC
+
+  ######################
+  # VPC
+  ######################
   VPC:
     Type: AWS::EC2::VPC
     Properties:
@@ -31,143 +389,141 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub '${ProjectName}-${EnvironmentName}-vpc'
-        - Key: Environment
-          Value: !Ref EnvironmentName
-        - Key: Project
-          Value: !Ref ProjectName
-        - Key: ManagedBy
-          Value: CloudFormation
 
-  # Private Subnet (where workloads run)
-  PrivateSubnet1:
+  ######################
+  # Internet + NAT
+  ######################
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref VPC
       CidrBlock: !Select [0, !Cidr [!Ref VpcCIDR, 4, 8]]
       AvailabilityZone: !Select [0, !GetAZs '']
-      MapPublicIpOnLaunch: false
+      MapPublicIpOnLaunch: true
       Tags:
         - Key: Name
-          Value: !Sub '${ProjectName}-${EnvironmentName}-private-subnet-1'
-        - Key: Environment
-          Value: !Ref EnvironmentName
-        - Key: Type
-          Value: Private
+          Value: !Sub '${ProjectName}-${EnvironmentName}-public-subnet'
+
+  NatEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: AttachGateway
+    Properties:
+      Domain: vpc
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatEIP.AllocationId
+      SubnetId: !Ref PublicSubnet
+
+  ######################
+  # Private Subnets
+  ######################
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Select [1, !Cidr [!Ref VpcCIDR, 4, 8]]
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: false
 
   PrivateSubnet2:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref VPC
-      CidrBlock: !Select [1, !Cidr [!Ref VpcCIDR, 4, 8]]
+      CidrBlock: !Select [2, !Cidr [!Ref VpcCIDR, 4, 8]]
       AvailabilityZone: !Select [1, !GetAZs '']
       MapPublicIpOnLaunch: false
-      Tags:
-        - Key: Name
-          Value: !Sub '${ProjectName}-${EnvironmentName}-private-subnet-2'
-        - Key: Environment
-          Value: !Ref EnvironmentName
-        - Key: Type
-          Value: Private
 
-  # Route Table for Private Subnets
+  ######################
+  # Route Tables
+  ######################
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRTAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
   PrivateRouteTable:
     Type: AWS::EC2::RouteTable
     Properties:
       VpcId: !Ref VPC
-      Tags:
-        - Key: Name
-          Value: !Sub '${ProjectName}-${EnvironmentName}-private-rt'
-        - Key: Environment
-          Value: !Ref EnvironmentName
 
-  # VPC Peering to Shared VPC (for NAT Gateway access)
-  VPCPeeringConnection:
-    Type: AWS::EC2::VPCPeeringConnection
-    Properties:
-      VpcId: !Ref VPC
-      PeerVpcId:
-        Fn::ImportValue: !Sub '${ProjectName}-shared-vpc-id'
-      Tags:
-        - Key: Name
-          Value: !Sub '${ProjectName}-${EnvironmentName}-to-shared'
-        - Key: Environment
-          Value: !Ref EnvironmentName
-
-  # Route to NAT Gateway via VPC Peering
-  PrivateRouteToNAT:
+  PrivateDefaultRoute:
     Type: AWS::EC2::Route
-    DependsOn: VPCPeeringConnection
     Properties:
       RouteTableId: !Ref PrivateRouteTable
       DestinationCidrBlock: 0.0.0.0/0
-      VpcPeeringConnectionId: !Ref VPCPeeringConnection
+      NatGatewayId: !Ref NatGateway
 
-  # Add route in shared VPC back to this VPC
-  RouteToSharedVPC:
-    Type: AWS::EC2::Route
-    DependsOn: VPCPeeringConnection
-    Properties:
-      RouteTableId:
-        Fn::ImportValue: !Sub '${ProjectName}-shared-public-subnet-id'
-      DestinationCidrBlock: !Ref VpcCIDR
-      VpcPeeringConnectionId: !Ref VPCPeeringConnection
-
-  PrivateSubnet1RouteTableAssociation:
+  PrivateSubnet1RTAssoc:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties:
       SubnetId: !Ref PrivateSubnet1
       RouteTableId: !Ref PrivateRouteTable
 
-  PrivateSubnet2RouteTableAssociation:
+  PrivateSubnet2RTAssoc:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties:
       SubnetId: !Ref PrivateSubnet2
       RouteTableId: !Ref PrivateRouteTable
 
-  # Security Group for ML workloads
+  ######################
+  # Security Groups
+  ######################
   WorkloadSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupName: !Sub '${ProjectName}-${EnvironmentName}-workload-sg'
-      GroupDescription: Security group for ML workloads
+      GroupDescription: Workload SG
       VpcId: !Ref VPC
       SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  VPCEndpointSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: VPC Endpoint SG
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 443
           ToPort: 443
-          CidrIp: 0.0.0.0/0
-          Description: HTTPS outbound
-        - IpProtocol: tcp
-          FromPort: 80
-          ToPort: 80
-          CidrIp: 0.0.0.0/0
-          Description: HTTP outbound
-      Tags:
-        - Key: Name
-          Value: !Sub '${ProjectName}-${EnvironmentName}-workload-sg'
-        - Key: Environment
-          Value: !Ref EnvironmentName
+          SourceSecurityGroupId: !Ref WorkloadSecurityGroup
 
-  # Allow self-referencing for workload communication
-  WorkloadSecurityGroupIngress:
-    Type: AWS::EC2::SecurityGroupIngress
-    Properties:
-      GroupId: !Ref WorkloadSecurityGroup
-      IpProtocol: -1
-      SourceSecurityGroupId: !Ref WorkloadSecurityGroup
-      Description: Allow all traffic within security group
-
-  # VPC Endpoints for AWS services (cost savings)
+  ######################
+  # VPC Endpoints
+  ######################
   S3Endpoint:
     Type: AWS::EC2::VPCEndpoint
     Properties:
       VpcId: !Ref VPC
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
-      RouteTableIds:
-        - !Ref PrivateRouteTable
+      RouteTableIds: [!Ref PrivateRouteTable]
       VpcEndpointType: Gateway
 
-  # Interface endpoints for other services
   SageMakerAPIEndpoint:
     Type: AWS::EC2::VPCEndpoint
     Properties:
@@ -175,85 +531,13 @@ Resources:
       ServiceName: !Sub 'com.amazonaws.${AWS::Region}.sagemaker.api'
       VpcEndpointType: Interface
       PrivateDnsEnabled: true
-      SubnetIds:
-        - !Ref PrivateSubnet1
-        - !Ref PrivateSubnet2
-      SecurityGroupIds:
-        - !Ref VPCEndpointSecurityGroup
+      SubnetIds: [!Ref PrivateSubnet1, !Ref PrivateSubnet2]
+      SecurityGroupIds: [!Ref VPCEndpointSG]
 
-  SageMakerRuntimeEndpoint:
-    Type: AWS::EC2::VPCEndpoint
-    Properties:
-      VpcId: !Ref VPC
-      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.sagemaker.runtime'
-      VpcEndpointType: Interface
-      PrivateDnsEnabled: true
-      SubnetIds:
-        - !Ref PrivateSubnet1
-        - !Ref PrivateSubnet2
-      SecurityGroupIds:
-        - !Ref VPCEndpointSecurityGroup
-
-  SecretsManagerEndpoint:
-    Type: AWS::EC2::VPCEndpoint
-    Properties:
-      VpcId: !Ref VPC
-      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.secretsmanager'
-      VpcEndpointType: Interface
-      PrivateDnsEnabled: true
-      SubnetIds:
-        - !Ref PrivateSubnet1
-        - !Ref PrivateSubnet2
-      SecurityGroupIds:
-        - !Ref VPCEndpointSecurityGroup
-
-  ECRAPIEndpoint:
-    Type: AWS::EC2::VPCEndpoint
-    Properties:
-      VpcId: !Ref VPC
-      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.api'
-      VpcEndpointType: Interface
-      PrivateDnsEnabled: true
-      SubnetIds:
-        - !Ref PrivateSubnet1
-        - !Ref PrivateSubnet2
-      SecurityGroupIds:
-        - !Ref VPCEndpointSecurityGroup
-
-  ECRDKREndpoint:
-    Type: AWS::EC2::VPCEndpoint
-    Properties:
-      VpcId: !Ref VPC
-      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.dkr'
-      VpcEndpointType: Interface
-      PrivateDnsEnabled: true
-      SubnetIds:
-        - !Ref PrivateSubnet1
-        - !Ref PrivateSubnet2
-      SecurityGroupIds:
-        - !Ref VPCEndpointSecurityGroup
-
-  # Security Group for VPC Endpoints
-  VPCEndpointSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupName: !Sub '${ProjectName}-${EnvironmentName}-vpc-endpoint-sg'
-      GroupDescription: Security group for VPC endpoints
-      VpcId: !Ref VPC
-      SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: 443
-          ToPort: 443
-          SourceSecurityGroupId: !Ref WorkloadSecurityGroup
-          Description: HTTPS from workloads
-      Tags:
-        - Key: Name
-          Value: !Sub '${ProjectName}-${EnvironmentName}-vpc-endpoint-sg'
-        - Key: Environment
-          Value: !Ref EnvironmentName
-
-  # VPC Flow Logs
-  VPCFlowLogsRole:
+  ######################
+  # Flow Logs
+  ######################
+  FlowLogsRole:
     Type: AWS::IAM::Role
     Properties:
       AssumeRolePolicyDocument:
@@ -264,7 +548,7 @@ Resources:
               Service: vpc-flow-logs.amazonaws.com
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: CloudWatchLogPolicy
+        - PolicyName: FlowLogsPolicy
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -273,33 +557,25 @@ Resources:
                   - logs:CreateLogGroup
                   - logs:CreateLogStream
                   - logs:PutLogEvents
-                  - logs:DescribeLogGroups
-                  - logs:DescribeLogStreams
-                Resource: !GetAtt VPCFlowLogsLogGroup.Arn
+                Resource: '*'
 
-  VPCFlowLogsLogGroup:
+  FlowLogsGroup:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: !Sub '/aws/vpc/flowlogs/${ProjectName}-${EnvironmentName}'
       RetentionInDays: 7
 
   VPCFlowLog:
     Type: AWS::EC2::FlowLog
     Properties:
       ResourceType: VPC
-      ResourceIds:
-        - !Ref VPC
+      ResourceId: !Ref VPC
       TrafficType: ALL
       LogDestinationType: cloud-watch-logs
-      LogGroupName: !Ref VPCFlowLogsLogGroup
-      DeliverLogsPermissionArn: !GetAtt VPCFlowLogsRole.Arn
-      Tags:
-        - Key: Name
-          Value: !Sub '${ProjectName}-${EnvironmentName}-flow-logs'
+      LogGroupName: !Ref FlowLogsGroup
+      DeliverLogsPermissionArn: !GetAtt FlowLogsRole.Arn
 
 Outputs:
   VPCId:
-    Description: VPC ID
     Value: !Ref VPC
     Export:
       Name: !Sub '${ProjectName}-${EnvironmentName}-vpc-id'
@@ -322,14 +598,14 @@ Outputs:
     Export:
       Name: !Sub '${ProjectName}-${EnvironmentName}-workload-sg-id'
 
-  VPCPeeringConnectionId:
-    Description: VPC Peering Connection ID
-    Value: !Ref VPCPeeringConnection
-    Export:
-      Name: !Sub '${ProjectName}-${EnvironmentName}-peering-id'
-
   VPCCidr:
     Description: VPC CIDR block
     Value: !GetAtt VPC.CidrBlock
     Export:
       Name: !Sub '${ProjectName}-${EnvironmentName}-vpc-cidr'
+
+  # SharedPublicRouteTableId:
+  #   Value: !Ref PublicRouteTable
+  #   Export:
+  #     Name: mlops-shared-public-rt-id
+  
